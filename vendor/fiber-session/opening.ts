@@ -61,6 +61,41 @@ export async function fundingStranded(
   }
 }
 
+/** Whether a funding the wallet signed was given up clean: it is neither committed nor on its way
+ * (pending, proposed), and every cell it spends is live, so nothing of it is on chain and nothing
+ * the wallet put in has moved. `inputs`: the cells it spends as the wallet signed it, the LSP's
+ * among them; with none kept, nothing is said. The funding is read again at the end, as for
+ * fundingStranded. False when it is on its way or committed, or when a cell is not live: spent by
+ * another transaction is fundingStranded's to say, spent by the funding itself is a channel that
+ * opened, and not made yet is not known. Null when the chain cannot say. It says what the chain
+ * holds now, not that the funding never can confirm: a session forgets nothing on this alone
+ * (session.ts, fundingGivenUp). Seen on LSP3, 2026-11-24: the LSP could not sign a funding the
+ * wallet had signed and dropped the channel; its coins stayed where they were, and the page waited
+ * for the channel for good and refused to top up again. */
+export async function fundingGivenUp(
+  funding: string,
+  inputs: CellPoint[],
+  call: (method: string, params: unknown[]) => Promise<any>,
+): Promise<boolean | null> {
+  try {
+    if (!inputs.length) return false
+    const status = async (): Promise<string | undefined> => (await call('get_transaction', [funding]))?.tx_status?.status
+    const first = await status()
+    if (!first) return null
+    if (ON_ITS_WAY.has(first)) return false
+    for (const cell of inputs) {
+      const live = (await call('get_live_cell', [cell, false]))?.status
+      if (!live) return null
+      if (live !== 'live') return false
+    }
+    const last = await status()
+    if (!last) return null
+    return !ON_ITS_WAY.has(last)
+  } catch {
+    return null
+  }
+}
+
 /** Whether an opening needs this page no more: both sides signed the funding and the LSP sent it,
  * so the channel becomes ready without the page. Seen on testnet, 2026-10-09: the page signed the
  * two updates asked of it in the second the funding was submitted, was left at this state, and on
@@ -80,7 +115,7 @@ export function closeNoLongerNeedsPage(stateName: string, flags: string): boolea
 /** Waits until no payment is under way in the channel, as `read` sees it, for at most `ms`: a close
  * started while one is would wait for its sign-off for good. Seen on testnet, 2026-10-12: a take-back
  * started 3 s after paying stayed ShuttingDown, the payment taken by the LSP and not signed off,
- * until the LSP's close before its expiry, eleven days on. Throws if it is still under way. */
+ * until the fork's close before its expiry, eleven days on. Throws if it is still under way. */
 export async function waitSettled(
   read: () => Promise<{ going: bigint; receiving: boolean } | null>,
   ms = 60_000,
@@ -152,7 +187,7 @@ export function turnWait(places: { at: number; ahead: number }[], now: number): 
 }
 
 // The gateway's refusal of an opening past the most channels a wallet may have open at the LSP
-// (the gateway's WALLET_CAP, since 2026-10-27), as its text reaches the page
+// (hub/lsp/gateway.py wallet_refusal, WALLET_CAP), as its text reaches the page
 // through the signer: "wallet_cap: this wallet has 2 Fiber balances open here, ...", and
 // "wallet_cap_unknown: ..." when the LSP could not say how many are.
 const WALLET_CAP_OPEN = /wallet_cap: this wallet has (\d+) Fiber balances? open/
@@ -172,8 +207,11 @@ export function walletCapOpen(message: string): number | null {
  * tries). `busy`: the LSP stopped it for taking too long. `wallet-cap`: the wallet has the most
  * channels open it may have, and `wallet-cap-unknown`: the LSP could not say how many, both said at
  * once, as asking again opens nothing. `raw`: none of these; its own words. */
-export function openingFailure(message: string, attempt: number, turn: boolean): 'retry' | 'no-room' | 'not-built' | 'busy' | 'wallet-cap' | 'wallet-cap-unknown' | 'raw' {
+export function openingFailure(message: string, attempt: number, turn: boolean): 'retry' | 'no-room' | 'room-unknown' | 'not-built' | 'busy' | 'wallet-cap' | 'wallet-cap-unknown' | 'raw' {
   if (/wallet_cap_unknown/.test(message)) return 'wallet-cap-unknown'
+  // The gateway cannot say what the LSP would put in (-32013: no price kept and no ROOM_CKB, with a
+  // node that funds nothing by default): refused before anything is built, so not asked again now.
+  if (/room_unknown/.test(message)) return 'room-unknown'
   if (/wallet_cap:/.test(message)) return 'wallet-cap'
   if (/AbortFunding|Funding failed/.test(message)) return 'no-room'
   // In the builder's words too, as the LSP says them now (fnn 15923388, ckb-sdk 5.1.0: "capacity not
@@ -203,7 +241,7 @@ export function fundingPut(spend: bigint, openingFee: bigint, reserveCkb: bigint
   return spend + (openingFee + 99_999_999n) / 100_000_000n + reserveCkb
 }
 
-/** A funding wallet as the LSP's gateway names it (the gateway's `funding_wallet`, the lock of the
+/** A funding wallet as the LSP's gateway names it (gateway.py `funding_wallet`, the lock of the
  * funding's first input), to ask what an opening from it owes. */
 export function walletKey(lock: { codeHash: string; hashType: string; args: string }): string {
   return `${lock.codeHash}:${lock.hashType}:${lock.args}`

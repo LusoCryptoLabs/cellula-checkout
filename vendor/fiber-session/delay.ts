@@ -2,7 +2,8 @@
 //
 // After a close, each side's share waits this long on chain. That wait is also the time a person
 // has to stop an LSP that publishes an old state while their page is closed: the longer, the
-// safer, and the longer every close takes. Fiber ties payments to it (fiber-lib). With w, two thirds of the delay:
+// safer, and the longer every close takes. Fiber ties payments to it (fiber-lib at the fork's base,
+// 0f41d9a). With w, two thirds of the delay:
 // - a channel opens only if each side's tlc_expiry_delta is at least w (fee.rs,
 //   check_tlc_delta_with_epochs, called on open and on accept in network.rs);
 // - a payment held for a person who is away closes the channel by force once its expiry is

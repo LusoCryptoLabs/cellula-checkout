@@ -1,7 +1,8 @@
-// One Fiber channel per host: the signer of a tenant of a hosted LSP (Fiber PR #1623), with its
-// keys and its invoice secrets kept by the host; the LSP asks it for every signature and holds
-// payments while it is away. First written for the cellula.id app, where each part was seen
-// working on testnet. It reaches the LSP only through the gateway, and checks
+// One Fiber channel per host: the signer of a tenant of a hosted LSP (Fiber PR #1623, our
+// cellula-v2 fork), with its keys and its invoice secrets kept by the host; the LSP asks it for
+// every signature and holds payments while it is away. Moved from the cellula.id app
+// (ui/src/fiber/session.ts), itself ported from the lab page (apps/demo/src/tenant.ts), where
+// each part was seen working on testnet. It reaches the LSP only through the gateway, and checks
 // the chain on public CKB nodes, never through the LSP.
 //
 // Like a wallet it can come back elsewhere: in a browser, opening a channel makes a passkey, and
@@ -14,8 +15,8 @@ import { ccc } from '@ckb-ccc/core'
 import type { LspSigner } from './signer/cellula_lsp_signer.js'
 import type { Host, Store } from './host.ts'
 import { ckb, closeFeeRateBy, CLOSE_FEE_RATE_MOST, fiberTxHash, fundingFeeRate, fundingLock, giveUpFunding, signClaim, signFunding, toFiberScript, type FiberScript, type FiberTransaction } from './funding.ts'
-import { closeNoLongerNeedsPage, comingIn, fundingPut, fundingShort, fundingStranded, inFlight, neverFunded, openingFailure, pageNoLongerNeeded, paidOut, removalConfirmed, turnWait, waitSettled, walletCapOpen, walletKey, type CellPoint } from './opening.ts'
-import { feeCap } from './fees.ts'
+import { closeNoLongerNeedsPage, comingIn, fundingGivenUp, fundingPut, fundingShort, fundingStranded, inFlight, neverFunded, openingFailure, pageNoLongerNeeded, paidOut, removalConfirmed, turnWait, waitSettled, walletCapOpen, walletKey, type CellPoint } from './opening.ts'
+import { feeCap, feeInvoiceMost, FEE_MOST, openingFeeMost, type OpeningFeeCap } from './fees.ts'
 import { invoiceTerms } from './terms.ts'
 import { channelDelay, type ChannelDelay } from './delay.ts'
 import { historyOf, type HistoryItem } from './history.ts'
@@ -51,8 +52,12 @@ export type FiberConfig = {
   /** A payment over this many CKB, and every close, asks for the passkey first, when there is one. */
   stepUpCkb: bigint
   /** The most an opening fee in CKB may be, in shannons (FEE_MOST when unset): a gateway asking more
-   * at an opening is refused before anything is spent. */
+   * at an opening is refused before anything is spent. With `openingFeeCap` it is the cap only while
+   * no price can be read. */
   openingFeeMost?: bigint
+  /** The most an opening fee may be, in money at a price the app reads by itself (fees.ts): the
+   * LSP sets its fee in money, so a cap fixed in CKB refuses an honest fee once the price falls. */
+  openingFeeCap?: OpeningFeeCap
   /** The commitment delay of new channels, in epochs (1 to 10, 1 when unset): the time to stop an
    * LSP that publishes an old state while the page is closed, and how long a close takes. More
    * than one needs the LSP to accept channels with a tlc_expiry_delta of two thirds of it
@@ -106,11 +111,12 @@ const DEVICE = 'device'
 // yet greeted since, so the copy is only as new as the gateway said.
 const VERDICT = 'hello-verdict'
 // A channel brought here from the gateway's copy onto a device that had none of it (restore). The
-// copy may be older than its last state: it may have signed since, and its own commitment may
-// be revoked. Its signer marks the store restored before it signs anything,
-// so no channel in it signs again, and asks the LSP to close the channel by force (RETIRE, until
-// the gateway took the ask); the channel then takes no payments and is not left on its own
-// (BROUGHT). Both hold the tenant's id.
+// copy may be older than its last state: a nonce it shows unused may have signed since, and its
+// own commitment may be revoked. Its signer marks the store restored
+// before it signs anything, so no channel in it gives a MuSig2 signature again (the SDK's
+// RestoredFromBackup), and asks the LSP to close the channel by force (RETIRE, until the gateway
+// took the ask); the channel then takes no payments and is not left on its own (BROUGHT). Both
+// hold the tenant's id.
 const RETIRE = 'retire-nonces'
 const BROUGHT = 'brought'
 const BROUGHT_SAYS = 'This channel was brought here from its backup, so it takes no payment. The LSP closes it, and your share comes back once this app signs it after the close; then open a new one.'
@@ -157,9 +163,8 @@ const ASIDE_DONE = 'aside-done'
 // checked against it, with the payee and this host's own payments, so a gateway that lies cannot
 // have the channel pay more, to another node, or twice.
 const FEE_AGREED = 'fee-agreed'
-// The most an opening fee in CKB can be where no agreement was kept here (a channel opened before
-// FEE_AGREED, or brought from elsewhere): twice LSP2's opening fee of 500 CKB.
-const FEE_MOST = 1000n * 100_000_000n
+// Where no agreement was kept here (a channel opened before FEE_AGREED, or brought from elsewhere)
+// the most it can be in CKB is the cap of an opening (feeMost).
 // What the node says of a payment it never had.
 const NEVER_SENT = /payment session not found/i
 // A channel set aside is asked about every ASIDE_ROUND_MS; one whose side stays closing (ShuttingDown)
@@ -170,8 +175,8 @@ const NEVER_SENT = /payment session not found/i
 const ASIDE_ROUND_MS = 10_000
 const ASIDE_CALM = 6
 const ASIDE_SLOWEST_MS = 5 * 60_000
-// A channel still open at the LSP is never set aside, nor one not read: set aside, it would hold
-// money while a second one opened.
+// On 2026-10-27 a tester's phone kept a channel of 997.99 CKB, still open at the LSP, only
+// as set aside, and opened a second one. A channel still open is never set aside, nor one not read.
 const STILL_OPEN = 'Your channel is still open, so nothing was started again: take it out first.'
 const NOT_READ = 'Your channel could not be read just now, so nothing was started again. Try again in a moment.'
 const NOT_READ_HERE = 'The channel kept here could not be read just now, so another one was not brought here. Try again in a moment.'
@@ -214,7 +219,7 @@ type Invoice = { channel_id: string; payment_hash: string; preimage: string; amo
 const REFUSED_RELEASE = /incorrect preimage release authorization/
 /** `back`: failed after it had left, its amount back on chain with its channel's settlement
  * (endAsideSent). */
-type Sent = { channel_id: string; payment_hash: string; amount: string; status: string; resolved?: boolean; preimage?: string; at?: number; expires_at?: number; what?: 'fee'; back?: true; fee?: string }
+type Sent = { channel_id: string; payment_hash: string; amount: string; status: string; resolved?: boolean; preimage?: string; at?: number; expires_at?: number; what?: 'fee' | 'renewal'; back?: true; fee?: string }
 type RawChannel = {
   channel_id: string
   state: { state_name: string; state_flags?: string }
@@ -242,6 +247,8 @@ type ChannelInfo = {
   funding?: string
   inputs?: CellPoint[]
   stranded?: boolean
+  /** When the chain first said its funding was given up clean (fundingGivenUp), in ms. */
+  dropped?: number
 }
 /** An invoice made on demand (`FiberSession.invoice`), to hand to whoever pays it. */
 /** `link` and `sig`: when this host's pay link is on, the invoice comes signed by the link's key,
@@ -356,6 +363,17 @@ export type FiberState = {
   /** The LSP's opening fee, in shannons, while unpaid: until it is paid the gateway
    * takes no other payment in or out of this channel. 0 when nothing is due. */
   feeDue: bigint
+  /** The fee due (feeDue) is this wallet's yearly renewal, asked as the fee of this opening (hello's
+   * `fee_kind`): the gateway asks it of an opening after the wallet's period ran out with no channel
+   * open (cellula-lsp-gateway README, "The opening fee renewed"). */
+  feeRenewal: boolean
+  /** The renewal of the opening fee, from the day the gateway tells this wallet (hello's
+   * `renewal_at`, `renewal_fee`, `renewal_due`): `at`, its date in ms; `fee`, what it asks, in
+   * shannons, or in the token's units for a channel of a token (`token`); `due`, what is owed now, 0
+   * before the date. While `due` is over 0 the gateway makes no new invoice and sends no payment but
+   * the renewal's own (error -32012); signing, closing and taking out go on. Null while nothing is
+   * said: renewals off, or the date not near. */
+  renewal: Renewal | null
   /** When the LSP closes this channel for being unused, in ms, once it has said so (the gateway's
    * IDLE_DAYS); a payment before then keeps it. Null when no close is planned. */
   idleCloseAt: number | null
@@ -393,6 +411,29 @@ export type FiberState = {
   log: string[]
 }
 
+/** FiberState.renewal. */
+export type Renewal = { at: number; fee: bigint; due: bigint; token: boolean }
+
+/** The renewal a gateway answer says (hello, /renewal, or the data of a -32012), or null when it says
+ * none. Its figures in the token's units when it names a token. */
+export function renewalOf(body: unknown): Renewal | null {
+  const b = (body ?? {}) as Record<string, unknown>
+  if (typeof b.renewal_at !== 'number' || !(b.renewal_at > 0)) return null
+  const token = typeof b.renewal_token === 'string' && b.renewal_token !== ''
+  const fee = BigInt((token ? (b.renewal_fee_token as number | string | undefined) : undefined) ?? (b.renewal_fee as number | string | undefined) ?? 0)
+  const due = BigInt((b.renewal_due as number | string | undefined) ?? 0)
+  return { at: b.renewal_at * 1000, fee, due: due > 0n ? (token ? fee : due) : 0n, token }
+}
+
+/** The gateway's code for a call that waits for the renewal (new_invoice, send_payment). */
+export const RENEWAL_WAITS = -32012
+/** What a payment or an invoice refused for the renewal says. */
+export const RENEWAL_SAYS = 'Your Fiber balance is due for renewal: pay it to send and receive again. Taking it out still works.'
+/** What payRenewal says when the balance holds less than the renewal: it cannot pay it, so the way
+ * on is a new top-up with enough (testnet drill, 2026-11-26: 409 CKB left for a 1,201 CKB renewal,
+ * and the node's "Insufficient balance" was all the page could say). */
+export const RENEWAL_SHORT = 'Your Fiber balance holds less than the renewal, so it cannot pay it. Take it out, then top up again with enough to pay it.'
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 // The signer's rounds: every IDLE_TICK_MS while nothing moves, faster for BUSY_MS after something
 // did (FiberSession.nextTick).
@@ -404,7 +445,7 @@ const WATCHTOWER_NONE_MS = 30_000
 const NEXT_STATUS_MS = 1000
 // A signer that refuses the channel's request: after REFUSING_CALM_MS its rounds, and the LSP's
 // changes, come every STUCK_TICK_MS instead of at once (a stuck tenant's changes woke it 5 times a
-// second, 110 refusals in 20 s, testnet, 2026-10-30); after STUCK_AFTER_MS it is stuck.
+// second, 110 refusals in 20 s: handover drill, 2026-10-30); after STUCK_AFTER_MS it is stuck.
 const REFUSING_CALM_MS = 3000
 const STUCK_TICK_MS = 15_000
 const STUCK_AFTER_MS = 20_000
@@ -430,7 +471,7 @@ const CKB_ANSWER_MS = 10_000
 /** A JSON-RPC caller over public CKB nodes. A phone loses requests now and then, and a
  * settlement's check makes dozens: each call is tried again, on the next node. A node that has not
  * started its answer within CKB_ANSWER_MS is left as one that failed: one that took the request and
- * stalled held the call as long as it stalled, and the next node was never asked (a top-up of
+ * stalled held the call as long as it stalled, and the next node was never asked (fix9's top-up of
  * 2026-10-27, 74 s between the tenant's register and its hello). */
 export function ckbCaller(nodes: string[]): (method: string, params: string) => Promise<string> {
   return async (method, params) => {
@@ -595,9 +636,10 @@ const onItsWay = (c: RawChannel | undefined): c is RawChannel =>
   !!c && (c.state.state_name === 'ShuttingDown' || (c.state.state_name === 'Closed' && /WAITING_ONCHAIN_SETTLEMENT/.test(c.state.state_flags ?? '')))
 const hex = (n: bigint) => `0x${n.toString(16)}`
 const scriptHash = (s: FiberScript) => ccc.Script.from({ codeHash: s.code_hash, hashType: s.hash_type as ccc.HashTypeLike, args: s.args }).hash()
+const ROOM_UNKNOWN = 'The Fiber service cannot open a balance right now, so nothing was spent. Try again later.'
 const NO_ROOM = 'The LSP has no room for a new channel right now, so nothing was asked of your wallet. Try again later.'
 // A wallet may have at most a few channels open at the LSP at once (the gateway's WALLET_CAP, 2: a
-// phone and a computer; since 2026-10-27). Said before the room: it is this wallet's own reason.
+// phone and a computer). Said before the room: it is this wallet's own reason.
 const WALLET_CAP = (n: number) => `Your wallet has ${n} channel${n === 1 ? '' : 's'} open at the LSP, the most a wallet may have, so nothing was asked of it. Close one to open another.`
 const WALLET_CAP_UNKNOWN = 'How many channels your wallet has open at the LSP could not be read just now, so nothing was asked of it. Try again in a moment.'
 // An unused channel's close (approveIdleClose): approved this long before its date, at the rate the
@@ -615,11 +657,11 @@ const NO_CHANGE = (free: string, put: bigint, keep: number) =>
 const NOT_BUILT = (ckb: bigint) =>
   `The LSP could not build the channel from your wallet, so nothing left it: the wallet needs ${ckb} CKB free, and coins held by an opening that was not signed come back about five minutes after it started. Try again then.`
 // The gateway lets a few openings to the LSP at once and tells the rest how many are ahead
-// (the gateway's `turn_of`; the load test of 2026-10-12, when 25 at once all timed out).
+// (hub/lsp/gateway.py, turn_of; the load test of 2026-10-12, when 25 at once all timed out).
 const BUSY = /busy: (\d+) ahead/
 /** The LSP3 line takes a signed funding only after both commitment signatures are in (fnn
  * channel.rs, handle_submit_external_funding_tx), and this signer gives its own on the loop's next
- * round: a funding sent at once was refused (dev chain, 2026-11-20). */
+ * round: a funding sent at once was refused (dev chain drill, 2026-11-20). */
 const COMMITMENT_FIRST = /until peer CommitmentSigned is verified/
 
 /** Sends the signed funding, asked again while the LSP says the commitment signatures are not all
@@ -663,7 +705,18 @@ export type RoomRent = { paymentHash: string; room: bigint; months: number; pric
  * many are open and they could reach the most (`open` null, no channels). */
 export type WalletCap = { code: 'wallet_cap' | 'wallet_cap_unknown'; open: number | null; most: number; channels: { opened: number | null; funded: bigint | null }[] }
 
-export type LspTerms = { canOpen: boolean; openingFee: bigint; room: bigint | null; rent: RentTerms | null; walletCap: WalletCap | null; spendMax: bigint | null; tokens: TokenTerms[] }
+export type LspTerms = {
+  canOpen: boolean
+  openingFee: bigint
+  /** The opening fee is this wallet's yearly renewal (the gateway's `opening_fee_kind`): its period
+   * ran out with no channel open, so its next opening pays the renewal in place of the fee. */
+  renewal?: boolean
+  room: bigint | null
+  rent: RentTerms | null
+  walletCap: WalletCap | null
+  spendMax: bigint | null
+  tokens: TokenTerms[]
+}
 
 /** A token the LSP opens Fiber balances of (the gateway's FIBER_TOKENS), as its gateway says it, in
  * the token's smallest unit: the room the LSP puts in, the opening fee for that wallet (0 when it
@@ -691,7 +744,7 @@ const TERMS_WAIT_MS = 65_000
  * with `wallet` (walletKey of its lock) the gateway says what an opening from it owes, 0 when it
  * paid before, and `walletCap` when that wallet may open no more here (null when it may, or the
  * gateway does not say). `spendMax`, whole CKB, is the most a top-up spends here (SPEND_USD at the
- * CKB price, since 2026-10-27), null when not said. Told to ask again (429 or 503 with `retry_after`), it does, for about a minute in all. Free and open when the gateway does not answer:
+ * CKB price), null when not said. Told to ask again (429 or 503 with `retry_after`), it does, for about a minute in all. Free and open when the gateway does not answer:
  * the opening itself then says. */
 export async function lspTerms(gateway: string, wallet?: string, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<LspTerms> {
   try {
@@ -734,7 +787,8 @@ export async function lspTerms(gateway: string, wallet?: string, sleep = (ms: nu
       cellDep: t.cell_dep ?? null,
       linkMost: typeof t.link_most === 'number' && t.link_most > 0 ? t.link_most : LINK_MOST,
     }))
-    return { canOpen: c.can_open !== false, openingFee: BigInt(c.opening_fee ?? 0), room: c.room == null ? null : BigInt(c.room), rent, walletCap, spendMax, tokens }
+    const openingFee = BigInt(c.opening_fee ?? 0)
+    return { canOpen: c.can_open !== false, openingFee, ...(openingFee > 0n && c.opening_fee_kind === 'renewal' ? { renewal: true } : {}), room: c.room == null ? null : BigInt(c.room), rent, walletCap, spendMax, tokens }
   } catch {
     return { canOpen: true, openingFee: 0n, room: null, rent: null, walletCap: null, spendMax: null, tokens: [] }
   }
@@ -761,7 +815,7 @@ export async function lspHasRoom(gateway: string): Promise<boolean> {
 }
 
 export class FiberSession {
-  state: FiberState = { phase: 'off', tenantId: null, channelId: null, channel: null, opening: false, closing: false, kept: false, behind: false, rekeep: false, unfunded: false, link: null, linkKey: null, feeDue: 0n, idleCloseAt: null, brought: false, stuck: null, unanswered: false, left: null, asideChecking: false, asideBack: [], status: '', log: [] }
+  state: FiberState = { phase: 'off', tenantId: null, channelId: null, channel: null, opening: false, closing: false, kept: false, behind: false, rekeep: false, unfunded: false, link: null, linkKey: null, feeDue: 0n, feeRenewal: false, renewal: null, idleCloseAt: null, brought: false, stuck: null, unanswered: false, left: null, asideChecking: false, asideBack: [], status: '', log: [] }
   private listeners = new Set<() => void>()
   private wasm?: typeof import('./signer/cellula_lsp_signer.js')
   private signer?: LspSigner
@@ -774,6 +828,8 @@ export class FiberSession {
   private quiet: Quiet = []
   // The opening fee's own payment is under way (payOpeningFee): pay() does not ask for it again.
   private feeRun: Promise<string | null> | null = null
+  // The renewal's own payment is under way (payRenewal).
+  private renewalRun: Promise<string | null> | null = null
   // The channel whose close for being unused was approved here (approveIdleClose).
   private idleApproved: string | null = null
   /** The rate the gateway fixed for this channel's idle close (hello's `idle_close_fee_rate`, said
@@ -787,6 +843,9 @@ export class FiberSession {
   // it cannot (fundingNeverLands).
   private landAsked = 0
   private landLost: { funding: string; since: number } | null = null
+  private dropAsked = 0
+  private dropSeen: { funding: string; since: number } | null = null
+  private dropSaid = false
   // Asks for an invoice made on the spot already answered (answerAsks), for a minute each.
   private asked = new Set<string>()
   private tenantId = ''
@@ -1061,6 +1120,12 @@ export class FiberSession {
     if (body.error && TOKEN_REFUSED.test(body.error.message ?? '') && (await this.renewToken(true))) {
       body = JSON.parse(await this.lspCall(method, JSON.stringify(params), this.token))
     }
+    if (body.error?.code === RENEWAL_WAITS) {
+      // The renewal is due: what it asks comes with the refusal, so the page can say it at once.
+      const said = renewalOf(body.error.data)
+      if (said) this.set({ renewal: said })
+      throw new Error(RENEWAL_SAYS)
+    }
     if (body.error) throw new Error(`${method}: ${body.error.message ?? JSON.stringify(body.error)}`)
     return body.result as T
   }
@@ -1323,7 +1388,7 @@ export class FiberSession {
     // Channels set aside here: until they say whether one is still open, an empty balance is not
     // known (settleAside answers it). Not for a tenant registered just now, for a top-up: its page
     // knows it holds none, and Home's row waited a second in its outline as the top-up started (seen
-    // on a test build). open() itself waits for their answer.
+    // on the work build). open() itself waits for their answer.
     if (state !== undefined && (await this.store.names(`${STATE}-closed-`)).length) this.set({ asideChecking: true })
     await this.run()
     // Also for a channel known closed whose page stopped signing (closedOnChain reads its recovery,
@@ -1347,8 +1412,9 @@ export class FiberSession {
     }
   }
 
-  /** A brought channel's signer is marked restored before it signs anything, so no channel in its
-   * store signs again: it is only closed. The page then asks the LSP to close the channel by force (the gateway's close-stuck,
+  /** A brought channel's signer is marked restored before it signs anything: no channel in its
+   * store gives a MuSig2 signature again, so a nonce the copy shows unused never signs a second
+   * content. The page then asks the LSP to close the channel by force (the gateway's close-stuck,
    * `brought`); until the gateway took that ask, this runs again at each start. A signer that cannot
    * be marked does not start. */
   private async retireIfBrought() {
@@ -1458,12 +1524,14 @@ export class FiberSession {
   private async hello(): Promise<{ ok: boolean; stale?: boolean; elsewhere?: boolean; unanswered?: boolean; version?: number }> {
     try {
       // close_fee_rates: this page approves an idle close at the rate the gateway says (approveIdleClose).
-      const r = await this.post(`${this.config.gateway}/hello`, JSON.stringify({ backup_version: await this.backupVersion(), page: this.page, close_fee_rates: true }), this.token)
+      // renewals: it shows and pays the opening fee's renewal (payRenewal), so the gateway may hold
+      // its new payments while one is due; a page that does not say it is never held.
+      const r = await this.post(`${this.config.gateway}/hello`, JSON.stringify({ backup_version: await this.backupVersion(), page: this.page, close_fee_rates: true, renewals: true }), this.token)
       const body = await r.json().catch(() => ({}))
       this.log(`Hello: tenant ${body.runtime_status ?? body.error ?? r.status}.`)
       const verdict = r.ok ? 'ok' : r.status === 409 ? (body.stale ? 'stale' : 'elsewhere') : null
       // A token channel owes its fee in the token (fee_due_token), in the units of its balance.
-      if (r.ok) this.set({ feeDue: BigInt(body.fee_due_token ?? body.fee_due ?? 0), idleCloseAt: body.idle_close_at ? body.idle_close_at * 1000 : null })
+      if (r.ok) this.set({ feeDue: BigInt(body.fee_due_token ?? body.fee_due ?? 0), feeRenewal: body.fee_kind === 'renewal', renewal: renewalOf(body), idleCloseAt: body.idle_close_at ? body.idle_close_at * 1000 : null })
       if (r.ok) this.idleCloseFeeRate = typeof body.idle_close_fee_rate === 'number' ? body.idle_close_fee_rate : null
       if (verdict) await this.store.set(VERDICT, verdict)
       return { ok: r.ok, stale: r.status === 409 && !!body.stale, elsewhere: r.status === 409 && !body.stale, unanswered: r.status >= 500, version: typeof body.backup_version === 'number' ? body.backup_version : undefined }
@@ -1709,7 +1777,7 @@ export class FiberSession {
   /** A channel brought back from aside (bringBack), at the gateway's first answer. The key kept here
    * backs it up only once it opens this channel's backup. Behind the backup's count, the copy here
    * is older than the backup, and an older copy cannot sign its own share after a close by force
-   * (dev chain, 2026-11-20): so it goes on as it is only when it holds the same state as the
+   * (phase 4 drill d5, 2026-11-20): so it goes on as it is only when it holds the same state as the
    * backup, and otherwise takes the backup, the newest copy. Behind a count of its own that is a
    * catch-up; with none (set aside before the count went with it) the backup is brought, as restore
    * brings one (only taken out, together with the LSP). With no key here to open the backup, nothing
@@ -1739,7 +1807,7 @@ export class FiberSession {
     // Nothing newer to take: the older copy here is not started (catchUp asks for the passkey).
     if (opened === undefined || version === undefined) return false
     const count = await this.backupVersion()
-    // Never an older copy over the one here (plan A3).
+    // Never an older copy over the one here.
     if (!(version > count)) return false
     if (unpackBackup(opened).state !== (await this.store.get(STATE, SEALED))) {
       await this.takeBackup(opened)
@@ -1821,14 +1889,13 @@ export class FiberSession {
     }
   }
 
-  private async refreshChannel(now = false) {
+  private async refreshChannel(now = false, fresh = false) {
     if (!this.channelId || (!now && Date.now() - this.lastChannel < Math.min(3000, this.config.loopFloorMs ?? 3000))) return
     this.lastChannel = Date.now()
     const { channels } = await this.lsp<{ channels: RawChannel[] }>('list_channels', { include_closed: true })
     const c = channels.find((x) => x.channel_id === this.channelId)
     // What the LSP's lists said of it, kept: its funding cell, and that it was funded. One listed
-    // funded once is not said never funded on an answer without it, which only says nothing ("Top up again" could
-    // otherwise set aside a channel still open).
+    // funded once is not said never funded on an answer without it, which only says nothing.
     const kept = await this.read<ChannelInfo>(CHANNEL_INFO, {})
     const ours = !kept.channel_id || kept.channel_id === this.channelId
     const fundedNow = !!c && c.state.state_name !== 'NegotiatingFunding'
@@ -1842,7 +1909,10 @@ export class FiberSession {
     const waiting = !!c && ours && !this.state.opening && FUNDING_WAIT.has(c.state.state_name)
     const lostListed = waiting && !!kept.funded && (!!kept.stranded || (await this.fundingNeverLands(kept)))
     const lost = (!c && ours && !!kept.funded && !this.state.opening && (!!kept.stranded || (await this.fundingNeverLands(kept)))) || lostListed
-    const unfunded = (neverFunded(c, this.state.opening) && !(!c && ours && kept.funded && !lost)) || lostListed
+    // Funded once, no longer listed, and nothing of its funding on chain or on its way while every
+    // coin it spends is where it was: the LSP gave the opening up (fundingGivenUp).
+    const dropped = !c && ours && !!kept.funded && !this.state.opening && !lost && (await this.fundingGivenUp(kept, fresh))
+    const unfunded = (neverFunded(c, this.state.opening) && !(!c && ours && kept.funded && !lost && !dropped)) || lostListed
     if (unfunded !== this.state.unfunded) this.set({ unfunded })
     if (unfunded) {
       // Not a channel to pay from or wait for: no channel, and the way out is to start over.
@@ -1850,7 +1920,9 @@ export class FiberSession {
       this.say(
         lost
           ? "Your last channel's opening did not reach the chain: a coin it spent was spent first by another transaction, and nothing left your wallet."
-          : "Your last channel's opening did not finish: your wallet did not sign it, and nothing left it.",
+          : dropped
+            ? "Your last channel's opening did not reach the chain: the LSP gave it up, and nothing left your wallet."
+            : "Your last channel's opening did not finish: your wallet did not sign it, and nothing left it.",
       )
       return
     }
@@ -1938,7 +2010,8 @@ export class FiberSession {
       let forced = true
       // Closed either way; what closed it, and whether anything is left to claim, is the recovery's
       // to say. The LSP's flags cannot say it: a V2 cooperative close waits as
-      // WAITING_COMMITMENT_CONFIRMATION too (fnn's channel_v2.rs), and read as forced.
+      // WAITING_COMMITMENT_CONFIRMATION too (the fork's channel_v2.rs), and read as forced (drill,
+      // 2026-10-14).
       if (spent) {
         const said = await this.recoveryFor(false)
           .then((r) => r.status())
@@ -1976,6 +2049,45 @@ export class FiberSession {
     await this.store.set(CHANNEL_INFO, JSON.stringify({ ...kept, stranded: true }))
     this.log(`The channel's funding ${funding.slice(0, 12)}… never reaches the chain: a cell it spends was spent by another transaction, and the LSP no longer lists the channel.`)
     return true
+  }
+
+  /** Whether the opening of the channel kept here was given up clean, for a channel this host saw
+   * funded that the LSP no longer lists (opening.ts, fundingGivenUp). All of these hold:
+   *   1. the LSP's list, closed channels included, answered without the channel (refreshChannel);
+   *   2. no opening is under way here;
+   *   3. the funding the wallet signed is not committed, pending or proposed, as the chain says;
+   *   4. every cell that funding spends is live, as the chain says.
+   * Said only once the chain has said so twice a minute apart, as fundingNeverLands, and kept then
+   * (`dropped`) so a page started again says it on one read. Asked at most once a minute, the last
+   * answer said meanwhile; `fresh` asks now (startOver). It is never final: each read can take it
+   * back (a funding seen in a pool or on chain, a cell no longer live), and when the chain cannot
+   * say, it is not said. What follows it is startOver, which sets the channel aside with its keys:
+   * a funding that confirmed after all would find its signer still here. */
+  private async fundingGivenUp(kept: ChannelInfo, fresh = false): Promise<boolean> {
+    const funding = kept.funding ?? (kept.outpoint && /^0x[0-9a-fA-F]{72}$/.test(kept.outpoint) ? kept.outpoint.slice(0, 66) : undefined)
+    if (!funding || !kept.inputs?.length) return false
+    const at = Date.now()
+    if (!fresh && at - this.dropAsked < 60_000) return this.dropSaid
+    this.dropAsked = at
+    const call = async (method: string, params: unknown[]) => JSON.parse(await this.ckbCall(method, JSON.stringify(params))).result
+    const clean = await fundingGivenUp(funding, kept.inputs, call)
+    if (clean !== true) {
+      if (clean === false) {
+        this.dropSeen = null
+        if (kept.dropped) {
+          const { dropped: _, ...rest } = kept
+          await this.store.set(CHANNEL_INFO, JSON.stringify(rest))
+          this.log(`The channel's funding ${funding.slice(0, 12)}… is no longer given up: it is on its way or on chain, or a coin it spends moved.`)
+        }
+      }
+      return (this.dropSaid = false)
+    }
+    if (kept.dropped) return (this.dropSaid = true)
+    if (this.dropSeen?.funding !== funding) this.dropSeen = { funding, since: at }
+    if (at - this.dropSeen.since < 60_000) return (this.dropSaid = false)
+    await this.store.set(CHANNEL_INFO, JSON.stringify({ ...kept, dropped: at }))
+    this.log(`The channel's funding ${funding.slice(0, 12)}… was given up: it is not on chain or on its way, every coin it spends is still there, and the LSP no longer lists the channel.`)
+    return (this.dropSaid = true)
   }
 
   /** Whether a channel set aside under `aside`, which its tenant's list still says is closing, is over
@@ -2045,7 +2157,7 @@ export class FiberSession {
    * wallet open on another device, and rejects to give up. */
   /** Open a channel funded from `wallet`: `spend` CKB, or with `opts.token`, `amount` of that token
    * (in its smallest unit), the wallet putting in only the CKB the LSP's opening fee and the token
-   * cell need. Token channels are a trial on a test LSP for now. */
+   * cell need. Token channels are a trial on a test LSP for now (cellula-fiber, Fiber in tokens). */
   async open(
     wallet: ccc.Signer,
     spend: bigint = this.config.spend.default,
@@ -2067,7 +2179,7 @@ export class FiberSession {
     const tokenFee = tokenTerms?.openingFee ?? 0n
     // The fee is what the gateway says, and the person agreed to an amount: past the most accepted
     // here, nothing is spent (a gateway that lies would otherwise take what the wallet holds).
-    const feeMost = this.config.openingFeeMost ?? FEE_MOST
+    const feeMost = token ? 0n : await this.feeMost()
     if (!token && terms.openingFee > feeMost) throw new Error(`the LSP asks ${ckb(terms.openingFee)} CKB to open a channel, more than the ${ckb(feeMost)} CKB accepted here, so nothing was spent`)
     if (!(tokenTerms ? tokenTerms.canOpen : terms.canOpen)) throw new Error(NO_ROOM)
     await this.start()
@@ -2155,6 +2267,7 @@ export class FiberSession {
           if (verdict !== 'retry') {
             this.say('')
             if (verdict === 'no-room') throw new Error(NO_ROOM)
+            if (verdict === 'room-unknown') throw new Error(ROOM_UNKNOWN)
             if (verdict === 'busy') throw new Error(BUSY_SAID)
             // Refused by the gateway before the LSP built anything (WALLET_CAP): the wallet's count
             // changed since the terms were read, or they could not be.
@@ -2205,7 +2318,7 @@ export class FiberSession {
       // The gateway now asks the fee once; hello says it again on the next start.
       const fee = token ? tokenFee : terms.openingFee
       await this.store.set(FEE_AGREED, JSON.stringify({ channel: this.channelId, fee: fee.toString() }))
-      if (fee > 0n) this.set({ feeDue: fee })
+      if (fee > 0n) this.set({ feeDue: fee, feeRenewal: !token && !!terms.renewal })
       this.say('Signed and sent. The channel is ready in about a minute.')
       await this.protect()
       await this.refreshChannel(true).catch(() => {})
@@ -2253,7 +2366,8 @@ export class FiberSession {
       // Closed is for good: read again only one that is not, as a top-up never funded.
       if (!this.state.channel?.closed)
         try {
-          await this.refreshChannel(true)
+          // An opening given up is read from the chain again now, not from the last minute's answer.
+          await this.refreshChannel(true, true)
         } catch {
           throw new Error(NOT_READ)
         }
@@ -2344,8 +2458,8 @@ export class FiberSession {
   /** The payments of a channel set aside still on their way once it is settled, ended for good:
    * paid when the LSP's node, asked as that channel's tenant, or one of its settlement transactions
    * on chain holds the secret; otherwise failed, and `back` for one that had left, its amount in the
-   * settled share (a 14:00 test payment of 1.005 CKB, back inside the payer's share, 2026-10-30: the node never
-   * answered for it, and Activity kept it on its way). Not the node alone: it kept a test
+   * settled share (a tester's payment of 1.005 CKB, back inside the tester's share, 2026-10-30: the node never
+   * answered for it, and Activity kept it on its way). Not the node alone: it kept the drill's
    * payment "Created" while the LSP took another's secret on chain. False when the node or the
    * chain could not say just now. */
   private async endAsideSent(channel: string, token: string, outpoint: string | undefined): Promise<boolean> {
@@ -2619,7 +2733,7 @@ export class FiberSession {
               // Its payments still on their way end with it; asked again next round when they cannot be.
               if (!(await this.endAsideSent(asideChannel, asideToken, c?.channel_outpoint ?? (await this.read<ChannelInfo>(`${CHANNEL_INFO}-closed-${id}`, {})).outpoint))) return
               // Settled, or the LSP lists it no more (an opening never signed, dropped): each was asked
-              // about every 10 s for good (five on one browser),
+              // about every 10 s for good,
               // and at each start after (a tester's phone, 2026-10-27).
               stop()
               this.asideOnItsWay(asideChannel, null)
@@ -2674,7 +2788,7 @@ export class FiberSession {
   /** `leave`: the person takes it out on their own (recovery()), and from here no start may join the
    * LSP. Not for the session's own look at a channel closed on chain (closedOnChain): a normal Take out
    * passes there while the LSP lists it closing, and leaving then held every later start, so the
-   * balance taken out showed only after the app was opened again (2026-11-05). */
+   * balance taken out showed only after the app was opened again (a tester's phone, 2026-11-05). */
   private async recoveryFor(leave: boolean): Promise<Recovery> {
     if (this.state.phase === 'elsewhere') throw new Error('Your channel is open in another tab of this browser. Close that tab first.')
     // From here this device leaves on its own: a start waiting at join() never signs on.
@@ -2761,8 +2875,7 @@ export class FiberSession {
     await this.stepUp()
     const channelId = this.channelId ?? (JSON.parse(state).bound_channel_ids?.[0] as string | undefined) ?? ''
     if (!channelId) throw new Error('This device holds no channel yet.')
-    // The signer's word for the network; a node's URL only when it has not said (a mainnet
-    // node without "mainnet" in its URL would label the file testnet).
+    // The signer's word for the network; a node's URL only when it has not said.
     const network = this.network ?? (this.config.ckbNodes.some((n) => /mainnet/.test(n)) ? 'mainnet' : 'testnet')
     const tokens = await this.tokenCodes()
     return sealRecoveryFile({ state, preimages: await this.keptPreimages(), ...(tokens.length ? { tokens } : {}) }, passphrase, { network, channelId })
@@ -2856,7 +2969,7 @@ export class FiberSession {
   }
 
   /** Pay an invoice: the signer reads it itself, and may send no more than its amount plus the
-   * most accepted in routing fees (feeCap: 1% and 0.01 CKB, less on small payments). Returns its
+   * most accepted in routing fees (feeCap: 0.3%, which the payer pays). Returns its
    * payment hash. */
   async pay(invoice: string, chosen?: bigint): Promise<string> {
     return this.send(invoice, chosen, false)
@@ -2939,7 +3052,7 @@ export class FiberSession {
   /** The wallet's own invoice behind one of the gateway's plain ones (gateway /outside), when it is
    * one: paid from here as it is, its payment goes out through the LSP toward the gateway's
    * receiving node, and the LSP hands it to the wallet behind it by its hash with the part meant for
-   * that node, which the wallet cannot read. Its own invoice is the
+   * that node, which the wallet cannot read (Smilez's 100 CKB, 2026-11-03). Its own invoice is the
    * same payment, paid the way two wallets on this LSP pay each other. The signer reads what the
    * gateway gives, and it is taken only as the same payment, amount and network. Null for any
    * other invoice, or when the gateway does not answer: then the invoice is paid as it is. */
@@ -3011,7 +3124,7 @@ export class FiberSession {
         // fails the session; seen 2026-10-07: that TLC was paid 12 minutes later). A refund approved
         // then cannot become the payment it was, the TLC's removal is never signed, and the channel
         // stops. So a Failed payment with a TLC of ours still out waits for that TLC's end: the
-        // node's report that its refund waits for us (from the tenant's own store), or the
+        // node's report that its refund waits for us (fork, from the tenant's own store), or the
         // payee's secret, which the node holds only once our TLC was paid.
         const failed = r.status === 'Failed'
         const out = failed && !REFUND_HELD.test(r.failed_error ?? '') && !r.payment_preimage ? await this.outboundPending(p.channel_id, p.payment_hash) : false
@@ -3028,7 +3141,7 @@ export class FiberSession {
             this.log(`The payment ${p.payment_hash.slice(0, 10)} is reported failed while it is still on its way: waiting for its end.`)
           }
         } else if (failed || REFUND_HELD.test(r.failed_error ?? '')) {
-          // The LSP's node reports the failure as soon as it holds the removal: the
+          // The LSP's node (fork 6aeb35a) reports the failure as soon as it holds the removal: the
           // payment turns Failed only once this signer has signed that refund, so it must not wait
           // for "Failed" (2026-10-06, a failed payment held its channel for days). Only that report,
           // not any error a retry leaves behind, since a refund approved cannot become a payment.
@@ -3219,38 +3332,121 @@ export class FiberSession {
     await this.feeInvoiceAgreed(due.invoice)
     const hash = await this.send(due.invoice, undefined, true)
     // Named in the history as what it is, not as a payment to someone (historyOf, `what`).
-    await this.editSent((list) => list.map((p) => (p.payment_hash === hash ? { ...p, what: 'fee' as const } : p)))
+    const what = this.state.feeRenewal ? ('renewal' as const) : ('fee' as const)
+    await this.editSent((list) => list.map((p) => (p.payment_hash === hash ? { ...p, what } : p)))
     for (let i = 0; i < 30; i++) {
       await sleep(2000)
       if (!(await ask().catch(() => ({ due: 1 }))).due) {
-        this.set({ feeDue: 0n })
+        this.set({ feeDue: 0n, feeRenewal: false })
         this.log('Opening fee paid.')
         break
       }
     }
-    // The balance as it is now, not as it was before the fee: a test on 2026-10-14 showed the
+    // The balance as it is now, not as it was before the fee: the drill of 2026-10-14 showed the
     // old one for a few seconds after the fee was paid.
     await this.refreshChannel(true).catch(() => {})
     return hash
   }
 
   /** The fee invoice the gateway made, checked before it is paid: to the LSP's own node, at most
-   * the fee agreed when this device opened the channel (FEE_MOST in CKB where none was kept here),
+   * the fee agreed when this device opened the channel and a tenth (the cap of an opening, in CKB,
+   * where none was kept here),
    * and once: not while one is on its way, nor after one went through, by this host's own record. */
   private async feeInvoiceAgreed(invoice: string): Promise<void> {
     const read = this.parseInvoice(invoice)
     const key = (k: string) => k.toLowerCase().replace(/^0x/, '')
     if (!read.payee || key(read.payee) !== key(this.config.lspPubkey)) throw new Error("the opening fee's invoice is not the LSP's own, so it was not paid")
     if (!read.amount) throw new Error("the opening fee's invoice names no amount, so it was not paid")
-    const fees = (await this.sentList()).filter((p) => p.what === 'fee' && p.channel_id === this.channelId)
+    const fees = (await this.sentList()).filter((p) => (p.what === 'fee' || (p.what === 'renewal' && this.state.feeRenewal)) && p.channel_id === this.channelId)
     if (fees.some((p) => p.resolved && p.status === 'Paid')) throw new Error("this channel's opening fee is paid already, so it was not paid again")
     if (fees.some((p) => !p.resolved)) throw new Error("this channel's opening fee is on its way, so it was not paid again")
     const kept = await this.store.get(FEE_AGREED)
     const agreed = kept ? (JSON.parse(kept) as { channel: string | null; fee: string }) : null
-    const most = agreed?.channel && agreed.channel === this.channelId ? BigInt(agreed.fee) : this.state.channel?.unit ? null : FEE_MOST
+    const fee = agreed?.channel && agreed.channel === this.channelId ? BigInt(agreed.fee) : null
     const amount = BigInt(read.amount)
-    if (most !== null && amount > most)
-      throw new Error(`the opening fee's invoice asks ${amount} shannons, more than the ${most} agreed when this channel opened, so it was not paid`)
+    // A token channel's fee is in its token: what was agreed, and no cap in CKB says anything of it.
+    if (this.state.channel?.unit) {
+      if (fee !== null && amount > fee) throw new Error(`the opening fee's invoice asks ${amount} shannons, more than the ${fee} agreed when this channel opened, so it was not paid`)
+      return
+    }
+    const cap = await this.feeMost()
+    if (fee === null ? amount > cap : amount > feeInvoiceMost(fee, cap))
+      throw new Error(`the opening fee's invoice asks ${amount} shannons, more than the ${fee ?? cap} agreed when this channel opened, so it was not paid`)
+  }
+
+  /** The most an opening fee in CKB may be now, in shannons (fees.ts openingFeeMost). */
+  private async feeMost(): Promise<bigint> {
+    return (await openingFeeMost(this.config.openingFeeCap, this.config.openingFeeMost ?? FEE_MOST)).most
+  }
+
+  /** Pay the renewal of the opening fee (FiberState.renewal) from this channel, as soon as the
+   * gateway tells this wallet, so before its date too (paid ahead, the next period runs from the
+   * date, so nothing is lost). The person asks for it: unlike the opening fee, agreed at the
+   * opening, nothing pays it by itself. Its invoice is checked first (renewalInvoiceAgreed): the LSP's
+   * own, and within the opening fee's cap in money. Returns its payment hash, or null when nothing is
+   * asked. Resolves once the gateway has seen it paid, or after a minute of waiting for that. */
+  async payRenewal(): Promise<string | null> {
+    if (!this.renewalRun) this.renewalRun = this.payRenewalOnce().finally(() => (this.renewalRun = null))
+    return this.renewalRun
+  }
+
+  private async askRenewal(): Promise<{ invoice?: string | null } & Record<string, unknown>> {
+    const r = await this.post(`${this.config.gateway}/renewal`, '{}', this.token)
+    const body = await r.json().catch(() => ({}))
+    if (r.status === 404) return {}
+    if (!r.ok) throw new Error(body.error ?? `the LSP answered ${r.status}`)
+    return body
+  }
+
+  private async payRenewalOnce(): Promise<string | null> {
+    const asked = await this.askRenewal()
+    const said = renewalOf(asked)
+    this.set({ renewal: said })
+    if (!said || !asked.invoice) return null
+    await this.renewalInvoiceAgreed(asked.invoice, said)
+    const local = this.state.channel?.local
+    if (local !== undefined && local < BigInt(this.parseInvoice(asked.invoice).amount ?? 0)) throw new Error(RENEWAL_SHORT)
+    const hash = await this.send(asked.invoice, undefined, true)
+    // Named in the history as what it is (historyOf, `what`).
+    await this.editSent((list) => list.map((p) => (p.payment_hash === hash ? { ...p, what: 'renewal' as const } : p)))
+    for (let i = 0; i < 30; i++) {
+      await sleep(2000)
+      const now = await this.askRenewal().catch(() => null)
+      if (now && !renewalOf(now)) {
+        this.set({ renewal: null })
+        this.log('Renewal paid.')
+        break
+      }
+    }
+    await this.refreshChannel(true).catch(() => {})
+    return hash
+  }
+
+  /** The renewal's invoice, checked before it is paid: to the LSP's own node, for an amount, no more
+   * than the gateway said the renewal is, and within the opening fee's cap in money (feeMost: US$3 at
+   * the app's own price, or its fallback in CKB), so a gateway that asks more than a renewal is told
+   * no here. A token's renewal: no more than the opening fee this channel agreed in it and a tenth
+   * (feeInvoiceMost), as no price of the token is read here. Once: not while one for the same invoice
+   * is on its way or paid. */
+  private async renewalInvoiceAgreed(invoice: string, said: Renewal): Promise<void> {
+    const read = this.parseInvoice(invoice)
+    const key = (k: string) => k.toLowerCase().replace(/^0x/, '')
+    if (!read.payee || key(read.payee) !== key(this.config.lspPubkey)) throw new Error("the renewal's invoice is not the LSP's own, so it was not paid")
+    if (!read.amount) throw new Error("the renewal's invoice names no amount, so it was not paid")
+    const same = (await this.sentList()).filter((p) => p.payment_hash === read.payment_hash && p.status !== 'Failed')
+    if (same.some((p) => p.status === 'Paid')) throw new Error('this renewal is paid already, so it was not paid again')
+    if (same.length) throw new Error('this renewal is on its way, so it was not paid again')
+    const amount = BigInt(read.amount)
+    if (said.fee > 0n && amount > said.fee) throw new Error(`the renewal's invoice asks ${amount}, more than the ${said.fee} the LSP said, so it was not paid`)
+    if (this.state.channel?.unit || said.token) {
+      const kept = await this.store.get(FEE_AGREED)
+      const agreed = kept ? (JSON.parse(kept) as { channel: string | null; fee: string }) : null
+      const fee = agreed?.channel && agreed.channel === this.channelId ? BigInt(agreed.fee) : null
+      if (fee === null || amount > feeInvoiceMost(fee, fee)) throw new Error(`the renewal's invoice asks ${amount}, more than this balance agreed to pay the LSP, so it was not paid`)
+      return
+    }
+    const cap = await this.feeMost()
+    if (amount > cap) throw new Error(`the renewal's invoice asks ${amount} shannons, more than the ${cap} an opening fee may be, so it was not paid`)
   }
 
   /** Rent more room to receive from the LSP: `room` shannons for `months` of 30 days,
@@ -3362,7 +3558,7 @@ export class FiberSession {
 
   /** What came and went: payments sent from here and invoices paid to it, newest first, those of the
    * channels set aside too, and with no signer started here (none kept, only channels set aside):
-   * the balance taken out, Activity said nothing of its Fiber payments (a tester's phone, 2026-10-30). */
+   * the tester's balance taken out, Activity said nothing of the tester's Fiber payments (a tester's phone, 2026-10-30). */
   async history(): Promise<HistoryItem[]> {
     const rents: { payment_hash: string }[] = JSON.parse((await this.store.get(ROOM_RENT, SEALED).catch(() => undefined)) ?? '[]')
     const readInv = async (name: string): Promise<Invoice[]> => JSON.parse((await this.store.get(name, SEALED).catch(() => undefined)) ?? '[]')
@@ -3490,7 +3686,7 @@ export class FiberSession {
     const c = this.state.channel
     const signing = this.config.link
     const linkKey = this.linkKey as Hex | null
-    if (!signing || !linkKey || !c?.ready || c.token || this.away || !this.running || this.state.feeDue > 0n || !(await this.store.get(LINK_ON))) return
+    if (!signing || !linkKey || !c?.ready || c.token || this.away || !this.running || this.state.feeDue > 0n || (this.state.renewal?.due ?? 0n) > 0n || !(await this.store.get(LINK_ON))) return
     for (const ask of asks) {
       if (this.asked.has(ask.id)) continue
       this.asked.add(ask.id)
@@ -3520,7 +3716,7 @@ export class FiberSession {
     // tenant at the LSP, and a payment then went to a signer that was gone (nightly, 2026-10-27).
     const left = () => this.away || !this.running
     // A pay link takes what the channel holds (since 2026-10-28): CKB, or its token.
-    if (!signing || left() || !c?.ready || c.receiving || this.linkBusy || this.state.feeDue > 0n || Date.now() - this.linkChecked < (signing.everyMs ?? 60_000) || !(await this.store.get(LINK_ON))) return
+    if (!signing || left() || !c?.ready || c.receiving || this.linkBusy || this.state.feeDue > 0n || (this.state.renewal?.due ?? 0n) > 0n || Date.now() - this.linkChecked < (signing.everyMs ?? 60_000) || !(await this.store.get(LINK_ON))) return
     this.linkBusy = true
     let more = false
     try {
