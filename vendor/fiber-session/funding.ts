@@ -3,8 +3,8 @@ import { ccc } from '@ckb-ccc/core'
 // A channel is funded by the person's own wallet: the LSP builds the funding transaction,
 // freezes it, and hands it back unsigned. The wallet signs it once and the LSP takes it back
 // with nothing changed but the witnesses. These helpers move it between Fiber's JSON-RPC shape
-// and CCC's, and refuse to hand back a transaction a wallet altered on the way. First
-// written for the cellula.id app.
+// and CCC's, and refuse to hand back a transaction a wallet altered on the way. From
+// cellula-fiber/packages/cellula-fiber/src/funding.ts, by way of the cellula.id app.
 
 type Hex = `0x${string}`
 export type FiberScript = { code_hash: string; hash_type: string; args: string }
@@ -118,7 +118,7 @@ export const FUNDING_FEE_RATE_MOST = 100_000n
 /** Fiber prices the funding witness at 65 bytes, and a JoyID or smart-account witness is several
  * times that: such a funding asks this many times the rate, so what it pays per KB of its real
  * size still reaches it. 6000 shannons per KB let a JoyID funding of 1,231 bytes through at the
- * least rate (measured on testnet). */
+ * least rate (cellula-fiber PROOFS.md). */
 const WIDE_WITNESS_TIMES = 6n
 
 type Requestor = { request(method: string, params: unknown[]): Promise<unknown> }

@@ -74,7 +74,7 @@ export async function openRecoveryFile(text: string, passphrase: string): Promis
 // A backup holds the signer's state and the preimages of the invoices still in play, so a copy
 // restored elsewhere can claim a payment held for it in a closed channel. One kept
 // before 2026-10-13 is the state alone, and still reads. `brought`: written by a copy brought from
-// its backup, whose signer was marked restored, so a device that catches up from it is only closed too
+// its backup, whose signer retired nonces, so a device that catches up from it is only closed too
 // (a tester's phone paid from such a copy and the payment stuck, 2026-10-30).
 const BACKUP_FORMAT = 'cellula-backup-2'
 export const packBackup = (state: string, preimages: Record<string, string>, brought = false) =>

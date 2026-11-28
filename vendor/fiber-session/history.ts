@@ -13,26 +13,26 @@ export type HistoryItem = {
   at: number | null
   /** Paid through a pay link (a name), rather than an invoice shown by hand. */
   link: boolean
-  /** A payment to the LSP itself: its opening fee, or rent of room to receive. Not "paid" to
-   * anyone, so the wallet names it (a tester's remark, 2026-10-25: the fee showed as "Paid"). */
-  what?: 'fee' | 'rent'
+  /** A payment to the LSP itself: its opening fee, its yearly renewal, or rent of room to receive.
+   * Not "paid" to anyone, so the wallet names it (a tester, 2026-10-25: the fee showed as "Paid"). */
+  what?: 'fee' | 'renewal' | 'rent'
   /** The token it was paid in, for a channel of a token (`tokens`); absent for CKB. Its amount is
    * then in the token's smallest unit. */
   token?: { code_hash: string; hash_type: string; args: string }
   /** That token's name and decimals, as its channel kept them ('' when it kept no name). */
   unit?: { name: string; decimals: number }
   /** The channel it went through, where the record kept it: a payment of a channel closed since is
-   * on chain with that channel until it ends (a 14:00 test payment, 2026-10-30). */
+   * on chain with that channel until it ends (a tester's payment, 2026-10-30). */
   channel?: string
   /** Failed after it had left: what it held came back on chain with its channel's settlement, a
-   * channel closed by force (a 14:00 test payment of 1.005 CKB, back inside the payer's share, 2026-10-30). */
+   * channel closed by force (a tester's payment of 1.005 CKB, back inside the tester's share, 2026-10-30). */
   back?: true
   /** Sent and paid: what the routing cost, in shannons (or the token's unit), as the LSP's node
    * counted it; absent when not known (paid before it was kept, or not paid). */
   fee?: bigint
 }
 
-type SentRecord = { payment_hash: string; amount: string; status: string; at?: number; what?: 'fee'; channel_id?: string; back?: boolean; fee?: string }
+type SentRecord = { payment_hash: string; amount: string; status: string; at?: number; what?: 'fee' | 'renewal'; channel_id?: string; back?: boolean; fee?: string }
 type InvoiceRecord = { payment_hash: string; amount: string; released?: boolean; refused?: boolean; link?: boolean; paid_at?: number; channel_id?: string }
 type Script = { code_hash: string; hash_type: string; args: string }
 type Kept = { script: Script; name: string; decimals: number }

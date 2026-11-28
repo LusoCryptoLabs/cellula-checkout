@@ -7,7 +7,7 @@
 // still hand a new browser an old version, which could then sign a commitment twice. Where the
 // passkey has largeBlob, each use of it also writes the newest version into the passkey, and a new
 // browser refuses a copy older than that; a copy newer than the last use
-// of the passkey still rests on the gateway's word.
+// of the passkey still rests on the gateway's word. From cellula-fiber/apps/demo/src/backup.ts.
 
 import type { Keeper } from './host.ts'
 import { idbGet, idbPut } from './idb.ts'
@@ -37,8 +37,7 @@ export type KeeperOptions = {
   /** The passkey's relying party name and how the passkey is listed. */
   rpName: string
   /** The relying party's id, when it is not this page's own host: a parent domain, so the same
-   * passkey opens the keys on every host under it (a wallet on its own subdomain).
-   * Left out, the browser uses this page's host. */
+   * passkey opens the keys on every host under it (a wallet on its own subdomain). Left out, the browser uses this page's host. */
   rpId?: string
   userName: (tenantId: string) => string
   displayName: string

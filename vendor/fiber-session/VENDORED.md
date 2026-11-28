@@ -6,6 +6,7 @@ is `channel3.json`, and a state saved by an older line is not read (`packages/me
 
 - Sources: browser.ts, delay.ts, fees.ts, funding.ts, history.ts, host.ts, idb.ts, index.ts,
   keeper.ts, node.ts, opening.ts, recovery-file.ts, session.ts, stepup.ts, terms.ts, vault.ts.
+  Copied on 2026-11-28 from the session the wallet runs (cellula-fiber `d1a93b67`, private).
 - `signer/`: the channel signer, compiled (below), and `cellula_lsp_signer.d.ts`, its interface.
 
 ## The channel signer
