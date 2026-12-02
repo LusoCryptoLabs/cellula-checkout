@@ -160,7 +160,8 @@ export function relayHandler(o: RelayOptions) {
       res.writeHead(204, { ...cors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '600' })
       return res.end()
     }
-    if (url.pathname === '/health') return send(200, { ok: true })
+    // The network is said, so a check of one network's relay cannot be met by the other's.
+    if (url.pathname === '/health') return send(200, { ok: true, network: o.addressPrefix === 'ckb' ? 'mainnet' : 'testnet' })
     const m = url.pathname.match(/^\/v1\/agents\/([^/]+)(\/asks|\/answers)?$/)
     if (!m) return fail(404, 'not_found', 'no such route')
     const token = m[1]!

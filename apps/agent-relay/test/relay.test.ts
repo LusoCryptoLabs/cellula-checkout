@@ -119,3 +119,20 @@ test('a browser may read and answer from the page only, and a body or a client t
     await r.close()
   }
 })
+
+test('/health names the network, so a check of the mainnet relay cannot be met by the testnet one', async () => {
+  const r = await setup()
+  try {
+    assert.deepEqual((await r.call('GET', '/health')).body, { ok: true, network: 'testnet' })
+  } finally {
+    await r.close()
+  }
+  const server = http.createServer(relayHandler({ state: { agents: {} }, client: new ccc.ClientPublicMainnet(), origins: [], addressPrefix: 'ckb' }))
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  try {
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/health`)
+    assert.deepEqual(await res.json(), { ok: true, network: 'mainnet' })
+  } finally {
+    await new Promise((done) => server.close(done))
+  }
+})
