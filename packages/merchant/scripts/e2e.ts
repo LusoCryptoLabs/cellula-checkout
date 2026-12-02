@@ -5,7 +5,7 @@
 // invoice.paid signed, an unpaid one expires and says so, and both channels close at the end.
 //
 //   node scripts/build.mjs e2e && E2E_KEYS=<file of two keys> node dist-e2e/e2e.mjs
-// Each key needs about 700 test CKB the first time: the LSP's opening fee of 500 is once per wallet, paid
+// Each key needs about 1,500 test CKB the first time: the LSP's opening fee, about US$1, is once per wallet, paid
 // by the merchant once the shop's channel is ready and by the payer's session before its first payment.
 // Exit 0 when every check passed.
 
