@@ -1,6 +1,6 @@
 // An agent on a person's computer or server in one call: its Fiber session (signer and channel state
-// in a file beside its key), its channel opened from its own testnet key when there is none, and the
-// agent on top. Testnet only for now: LSP3, as the merchant kit uses it.
+// in a file beside its key), its channel opened from its own key when there is none, and the agent
+// on top. LSP3 on testnet (the default) or Nucleus on mainnet, as the merchant kit uses them.
 
 import path from 'node:path'
 import { mkdirSync } from 'node:fs'
@@ -9,13 +9,19 @@ import { FiberSession } from '../../../vendor/fiber-session/index.ts'
 import { nodeHost } from '../../../vendor/fiber-session/node.ts'
 import { Agent, type AgentCaps } from './agent.ts'
 import { ckbOf } from './amount.ts'
-import { CHANNEL_FILE, lsp3Ready } from './lsp3.ts'
-import { lsp3Testnet } from './start.ts'
+import { CHANNEL_FILE, lsp3Ready, networkOf, type Network } from './lsp3.ts'
+import { agentConfig, clientOf, type NucleusOptions } from './networks.ts'
+
+export { agentConfig }
 
 export type AgentStartOptions = {
+  /** testnet (LSP3, the default) or mainnet (Nucleus). */
+  network?: Network
+  /** The opening fee's cap on mainnet (start.ts nucleusMainnet). */
+  nucleus?: NucleusOptions
   /** Holds channel3.json (the channel and its secrets, keep it like a key) and agent.json. */
   dir: string
-  /** The agent's own testnet key (hex): it funds the channel, and the channel's money comes back to
+  /** The agent's own key (hex), on the network it runs on: it funds the channel, and the channel's money comes back to
    * it when it closes. */
   key: string
   /** CKB the agent puts in its channel beside the 100 CKB reserve (20 unless told; 10 to 1,000). */
@@ -49,20 +55,13 @@ export async function sweepTo(wallet: ccc.Signer, to: string): Promise<string> {
  * address holds enough. */
 export async function startAgent(o: AgentStartOptions): Promise<{ agent: Agent; session: FiberSession; wallet: ccc.Signer; address: string }> {
   const log = o.log ?? ((line: string) => console.log(line))
-  lsp3Ready()
+  const network = networkOf(o.network)
+  if (network === 'testnet') lsp3Ready()
   mkdirSync(o.dir, { recursive: true })
-  const config = {
-    ...lsp3Testnet(o.gateway),
-    ownerKey: (lockHash: string) => `pay-with-fiber-agent:${lockHash}`,
-    lockName: 'pay-with-fiber-agent:signer',
-    spend: { min: 10n, max: 1000n, default: 20n },
-    // The LSP's opening fee, as NPM.md tells the person: a gateway asking more at the opening is refused
-    // before anything is spent.
-    openingFeeMost: 500n * 100_000_000n,
-  }
+  const config = agentConfig(network, o.gateway, o.nucleus)
   const session = new FiberSession(nodeHost({ file: path.join(o.dir, CHANNEL_FILE) }), config)
   o.onSession?.(session)
-  const wallet = new ccc.SignerCkbPrivateKey(new ccc.ClientPublicTestnet(), o.key.startsWith('0x') ? o.key : `0x${o.key}`)
+  const wallet = new ccc.SignerCkbPrivateKey(clientOf(network), o.key.startsWith('0x') ? o.key : `0x${o.key}`)
   const address = await wallet.getRecommendedAddress()
   if (o.returnTo) await ccc.Address.fromString(o.returnTo, wallet.client)
   const agent = await Agent.open({ session, file: path.join(o.dir, 'agent.json'), caps: o.caps, returnTo: o.returnTo, allow: o.allow, sharedPayees: [config.lspPubkey], approveAboveCkb: o.approveAboveCkb, approvalsUrl: o.approvalsUrl, phone: o.phone, sweep: (to) => sweepTo(wallet, to), balance: () => wallet.getBalance(), log })
