@@ -3,7 +3,8 @@
 Take Fiber payments on a website, and let an AI agent pay for APIs from its own Fiber balance, on
 CKB. It runs on the CKB testnet by default, and on mainnet through Nucleus, our LSP, when asked
 (`network: 'mainnet'`, `--network mainnet`). On mainnet it pays and is paid only between tenants
-of Nucleus for now. The product was first called
+of Nucleus for now, and Nucleus opens to new wallets in steps
+(https://status.cellula.id). The product was first called
 Pay with Fiber: the button still says "Pay with Fiber", and the files and the workspace packages
 keep that name.
 
