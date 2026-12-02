@@ -19,7 +19,8 @@ import type { Agent } from './agent.ts'
 import { approvalsRoute } from './agent-approvals.ts'
 import { MerchantError } from './errors.ts'
 import { publicFetch } from './public-fetch.ts'
-import { fetchPaid } from './x402.ts'
+import type { Network } from './lsp3.ts'
+import { fetchPaid, x402Network } from './x402.ts'
 
 export type AgentServeOptions = {
   port: number
@@ -32,6 +33,9 @@ export type AgentServeOptions = {
   fetchPrivate?: boolean
   /** The key of the person's approvals page; absent: no page. */
   approvalKey?: string
+  /** The network the agent's channel is on: a 402 is paid only when it asks on that network
+   * (testnet unless told). */
+  network?: Network
   fetch?: typeof fetch
 }
 
@@ -131,7 +135,7 @@ export function agentHandler(a: Agent, o: Omit<AgentServeOptions, 'port' | 'host
           const p = await a.pay({ invoice, max_ckb: maxCkb ?? undefined, memo: `${method} ${parsed.host}${parsed.pathname}`, seller: parsed.hostname })
           return { payment_hash: p.payment_hash, amount_ckb: p.amount_ckb, preimage: p.preimage, status: p.status }
         }
-        const r = await fetchPaid(parsed.href, { method, headers, body, redirect: 'manual' }, pay, { max_ckb: (input.max_ckb as string | undefined) ?? null, fetch: fetchFor })
+        const r = await fetchPaid(parsed.href, { method, headers, body, redirect: 'manual' }, pay, { max_ckb: (input.max_ckb as string | undefined) ?? null, network: x402Network(o.network), fetch: fetchFor })
         const text = await r.response.text()
         const passed: Record<string, string> = {}
         for (const h of PASSED_HEADERS) {

@@ -18,13 +18,13 @@ import { FakeNet, FakePayer, FakeShop } from './fake-payer.ts'
 const dir = () => mkdtempSync(path.join(tmpdir(), 'agent-http-'))
 const KEY = 'k'.repeat(32)
 
-async function setup(o: { fetchPrivate?: boolean; allow?: string[]; approveAboveCkb?: string; approvalKey?: string; fetch?: typeof fetch } = {}) {
+async function setup(o: { network?: 'testnet' | 'mainnet'; fetchPrivate?: boolean; allow?: string[]; approveAboveCkb?: string; approvalKey?: string; fetch?: typeof fetch } = {}) {
   const net = new FakeNet()
   const d = dir()
   const payer = new FakePayer(net)
   const swept: string[] = []
   const agent = await Agent.open({ session: payer, file: path.join(d, 'a.json'), caps: { per_payment_ckb: 1, total_ckb: 3 }, returnTo: 'ckt1qperson', sweep: async (to) => (swept.push(to), '0xswept'), closeWaitMs: 2_000, allow: o.allow, approveAboveCkb: o.approveAboveCkb, approvalsUrl: 'http://127.0.0.1:8280/approvals' })
-  const api = await serveAgent(agent, { port: 0, apiKey: KEY, address: 'ckt1qagent', fetchPrivate: o.fetchPrivate, approvalKey: o.approvalKey, fetch: o.fetch })
+  const api = await serveAgent(agent, { port: 0, apiKey: KEY, address: 'ckt1qagent', fetchPrivate: o.fetchPrivate, approvalKey: o.approvalKey, network: o.network, fetch: o.fetch })
   const base = `http://127.0.0.1:${(api.address() as AddressInfo).port}`
   const call = async (method: string, route: string, body?: unknown, key = KEY) => {
     const r = await fetch(base + route, { method, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
@@ -68,10 +68,10 @@ test('POST /v1/pay pays an invoice and returns its receipt; past a cap it says w
 })
 
 // A seller on this machine, behind a paywall, counting what reaches it.
-async function localSeller(s: Awaited<ReturnType<typeof setup>>) {
+async function localSeller(s: Awaited<ReturnType<typeof setup>>, network?: string) {
   const d = dir()
   const m = await Merchant.open({ session: new FakeShop(s.net), file: path.join(d, 'm.json') })
-  const gate = paywall(m, { price_ckb: '0.25', payTo: '02' + 'ab'.repeat(32), receipts: new Receipts(path.join(d, 'used.json')) })
+  const gate = paywall(m, { price_ckb: '0.25', payTo: '02' + 'ab'.repeat(32), receipts: new Receipts(path.join(d, 'used.json')), network })
   const seen = { requests: 0, hosts: [] as string[] }
   const seller = http.createServer(async (req, res) => {
     seen.requests++
@@ -411,5 +411,32 @@ test('a seller is paid over HTTPS only: over plain HTTP the receipt would cross 
   } finally {
     await new Promise((r) => seller.close(r))
     await s.close()
+  }
+})
+
+test('POST /v1/fetch pays a 402 only on the network the agent is on', async () => {
+  for (const [agentOn, sellerOn, paid] of [
+    ['mainnet', 'mainnet', true],
+    ['mainnet', undefined, false],
+    [undefined, 'mainnet', false],
+    [undefined, undefined, true],
+  ] as const) {
+    const s = await setup({ fetchPrivate: true, network: agentOn })
+    const { seller, port } = await localSeller(s, sellerOn)
+    try {
+      const r = await s.call('POST', '/v1/fetch', { url: `http://127.0.0.1:${port}/v1/report`, max_ckb: '0.5' })
+      const what = `agent on ${agentOn ?? 'testnet'}, seller on ${sellerOn ?? 'testnet'}`
+      if (paid) {
+        assert.equal(r.status, 200, what)
+        assert.equal(r.body.paid.amount_ckb, '0.25', what)
+      } else {
+        assert.equal(r.status, 422, what)
+        assert.equal(r.body.error.code, 'not_payable', what)
+        assert.equal(s.agent.status().spent_ckb, '0', what)
+      }
+    } finally {
+      await new Promise((r) => seller.close(r))
+      await s.close()
+    }
   }
 })
