@@ -1,6 +1,7 @@
 # pay-with-fiber
 
-Cellula Checkout's merchant kit: take Fiber payments on a server. Testnet only.
+Cellula Checkout's merchant kit: take Fiber payments on a server. Testnet by default, mainnet
+through Nucleus when asked (see [On mainnet](#on-mainnet)).
 
 A shop's server makes an invoice for an order, learns it was paid when its own signer releases the
 invoice's secret, and gets a signed webhook. Underneath is the Fiber session (`vendor/fiber-session`) running on
@@ -42,6 +43,30 @@ merchant pays the fee from the channel as soon as it is ready, as the Cellula wa
 again a minute after a failure. Until it is paid the channel takes no payment: `status().ready` is
 false and `createInvoice` answers `not_ready`.
 
+## On mainnet
+
+`network: 'mainnet'` (or `MERCHANT_NETWORK=mainnet` for the service below) puts the shop on Nucleus,
+our LSP on mainnet: gateway `https://lsp.cellula.id/lsp`, currency `Fibb`, public mainnet CKB nodes
+and a mainnet client for the key. `nucleusMainnet()` is the config, beside `lsp3Testnet()`.
+
+```ts
+const { merchant } = await startMerchant({ network: 'mainnet', dir: '/var/lib/shop-fiber', key: process.env.SHOP_MAINNET_KEY })
+```
+
+- Nucleus's opening fee is about US$1, about 1,235 CKB on 2026-12-02, once per wallet. With the
+  100 CKB reserve, the 10 CKB channel and the change, the key needs about 1,410 CKB the first time.
+- The fee's cap is in dollars, as the fee is: US$3 unless `nucleus.feeCapUsd` says otherwise, at a
+  CKB price read from `https://cellula.id/api/price` (`nucleus.price` replaces it), never from the
+  LSP's gateway. With no price it is 2,000 CKB, and never more than 10,000 CKB. A gateway that asks
+  more is refused before anything is spent.
+- Fiber's routing fee is 0.3% of a payment at most.
+- For now a shop on mainnet is paid only by payers that are also tenants of Nucleus: there is no
+  route from the rest of the Fiber network yet.
+- A paywall on mainnet takes `network: 'mainnet'` (x402's `fiber:mainnet`) and `payTo:
+  NUCLEUS_NODE.pubkey`.
+
+Testnet is unchanged when `network` is left out.
+
 ## Agents and HTTP 402
 
 The same session pays too. `startAgent()` opens an agent's own balance from its own key, and
@@ -69,6 +94,8 @@ MERCHANT_DIR=/var/lib/shop-fiber MERCHANT_KEY_FILE=/etc/shop/fiber.key MERCHANT_
 MERCHANT_WEBHOOK_URL=https://shop.example/hooks/fiber MERCHANT_WEBHOOK_SECRET=... \
 PORT=8262 node dist/merchant.mjs
 ```
+
+`MERCHANT_NETWORK=mainnet` runs it on Nucleus; testnet when unset.
 
 | Route | Does |
 |---|---|

@@ -1,6 +1,7 @@
 // A merchant on a server in one call: the shop's Fiber session (signer and channel state in a file
-// beside its other keys), its channel opened from the shop's own testnet key when there is none, and
-// the merchant on top. Testnet only for now: LSP3, as the Cellula wallet uses it.
+// beside its other keys), its channel opened from the shop's own key when there is none, and the
+// merchant on top. LSP3 on testnet, as the Cellula wallet uses it (the default), or Nucleus on
+// mainnet.
 
 import path from 'node:path'
 import { mkdirSync } from 'node:fs'
@@ -13,34 +14,19 @@ import { NodeSession, type NodeRpc } from './node-session.ts'
 import { ownNodeRoom, type RoomRail } from './room.ts'
 import type { WebhookTarget } from './webhook.ts'
 
-import { CHANNEL_FILE, LAB_GATEWAY, LSP3_NODE, lsp3Ready, RESERVE_CKB } from './lsp3.ts'
+import { CHANNEL_FILE, LAB_GATEWAY, lsp3Ready, networkOf, NUCLEUS_GATEWAY, type Network } from './lsp3.ts'
+import { clientOf, lspConfig, lsp3Testnet, nucleusMainnet, type NucleusOptions } from './networks.ts'
 
-export { LAB_GATEWAY }
-
-/** LSP3 on testnet, as the Cellula wallet uses it. */
-export function lsp3Testnet(gateway = LAB_GATEWAY): FiberConfig {
-  return {
-    gateway,
-    lspPubkey: LSP3_NODE.pubkey,
-    lspShutdown: { code_hash: '0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8', hash_type: 'type', args: LSP3_NODE.shutdownArgs },
-    ckbNodes: ['https://testnet.ckb.dev/', 'https://testnet.ckbapp.dev/'],
-    currency: 'Fibt',
-    reserveCkb: BigInt(RESERVE_CKB),
-    spend: { min: 10n, max: 1000n, default: 10n },
-    // A server signs without a person to ask: the step-up never applies.
-    stepUpCkb: 1_000_000n,
-    // Kept as they are: a shop's channel was opened under these names.
-    ownerKey: (lockHash) => `cellula-fiber-merchant:${lockHash}`,
-    lockName: 'cellula-fiber-merchant:signer',
-    invoiceDescription: 'Payment',
-    item: 'payment',
-  }
-}
+export { LAB_GATEWAY, NUCLEUS_GATEWAY, clientOf, lspConfig, lsp3Testnet, nucleusMainnet, type Network, type NucleusOptions }
 
 export type StartOptions = {
+  /** testnet (LSP3, the default) or mainnet (Nucleus). */
+  network?: Network
+  /** The opening fee's cap on mainnet (nucleusMainnet). */
+  nucleus?: NucleusOptions
   /** Holds channel3.json (the channel and its secrets, keep it like a key) and merchant.json. */
   dir: string
-  /** The shop's testnet key (hex): it funds the channel's reserve and gets the money when it closes. */
+  /** The shop's key (hex), on the network it runs on: it funds the channel's reserve and gets the money when it closes. */
   key: string
   /** CKB the shop puts in beside the 100 CKB reserve when it opens a channel. */
   openCkb?: number
@@ -85,12 +71,13 @@ function hostedRoom(session: FiberSession, gateway: string, log: (line: string) 
 
 export async function startMerchant(o: StartOptions): Promise<{ merchant: Merchant; session: FiberSession; wallet: ccc.Signer }> {
   const log = o.log ?? ((line: string) => console.log(line))
-  lsp3Ready()
+  const network = networkOf(o.network)
+  if (network === 'testnet') lsp3Ready()
   mkdirSync(o.dir, { recursive: true })
-  const config = { ...lsp3Testnet(o.gateway), ...(o.link ? { link: o.link } : {}), ...(o.idleTickMs ? { idleTickMs: o.idleTickMs } : {}) }
+  const config = { ...lspConfig(network, o.gateway, o.nucleus), ...(o.link ? { link: o.link } : {}), ...(o.idleTickMs ? { idleTickMs: o.idleTickMs } : {}) }
   const session = new FiberSession(nodeHost({ file: path.join(o.dir, CHANNEL_FILE) }), config)
   o.onSession?.(session)
-  const wallet = new ccc.SignerCkbPrivateKey(new ccc.ClientPublicTestnet(), o.key.startsWith('0x') ? o.key : `0x${o.key}`)
+  const wallet = new ccc.SignerCkbPrivateKey(clientOf(network), o.key.startsWith('0x') ? o.key : `0x${o.key}`)
   const merchant = await Merchant.open({ session, file: path.join(o.dir, 'merchant.json'), webhook: o.webhook, log, room: hostedRoom(session, config.gateway, log), roomPlace: o.roomPlace })
   const c = session.state.channel
   if (c?.closed) {
@@ -117,7 +104,9 @@ export async function startOwnNodeMerchant(o: {
   node: NodeRpc
   webhook?: WebhookTarget
   log?: (line: string) => void
-  /** Renting room from an LSP (room.ts): its gateway and its node's key; LSP3 on testnet unless told. */
+  /** Renting room from an LSP (room.ts): its gateway and its node's key; the network's LSP unless
+   * told (LSP3 on testnet, Nucleus on mainnet). */
+  network?: Network
   gateway?: string
   lspPubkey?: string
   /** CKB the shop's node puts in a channel opened for rented room (109 unless told). */
@@ -126,9 +115,10 @@ export async function startOwnNodeMerchant(o: {
 }): Promise<{ merchant: Merchant; session: NodeSession }> {
   const log = o.log ?? ((line: string) => console.log(line))
   mkdirSync(o.dir, { recursive: true })
-  if (!o.lspPubkey) lsp3Ready()
+  const network = networkOf(o.network)
+  if (!o.lspPubkey && network === 'testnet') lsp3Ready()
   const session = new NodeSession(o.node)
-  const lsp = lsp3Testnet(o.gateway)
+  const lsp = lspConfig(network, o.gateway)
   const room = ownNodeRoom({ gateway: lsp.gateway, lspPubkey: o.lspPubkey ?? lsp.lspPubkey, node: session, openCkb: o.roomOpenCkb })
   const merchant = await Merchant.open({ session, file: path.join(o.dir, 'merchant.json'), webhook: o.webhook, log, room, roomPlace: o.roomPlace })
   const s = merchant.status()

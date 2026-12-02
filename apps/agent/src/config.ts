@@ -9,8 +9,11 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { LOOPBACK_HOSTS } from '../../../packages/merchant/src/agent-http.ts'
 import { shannonsOf } from '../../../packages/merchant/src/amount.ts'
+import { networkOf, type Network } from '../../../packages/merchant/src/lsp3.ts'
 
 export type AgentConfig = {
+  /** testnet (the default) or mainnet. */
+  network: Network
   dir: string
   keyFile: string
   apiKey: string
@@ -34,9 +37,25 @@ export type AgentConfig = {
   gateway: string | undefined
   /** The person's wallet address, whose signatures approve and command from the phone; null: no phone. */
   approver: string | null
-  /** The relay to the phone (apps/agent-relay), and the page the person keeps. */
+  /** The relay to the phone (apps/agent-relay), and the page the person keeps; no page on
+   * mainnet unless told (phone approvals on mainnet come later). */
   relay: string
-  phonePage: string
+  phonePage: string | null
+}
+
+/** Each network's addresses, relay and phone page. */
+export const NETWORKS = {
+  testnet: { name: 'testnet', prefix: 'ckt1', relay: 'https://agent-relay.lusocryptolabs.com', phonePage: 'https://testnet.cellula.id/agent' as string | null },
+  mainnet: { name: 'mainnet', prefix: 'ckb1', relay: 'https://agent-relay-mainnet.lusocryptolabs.com', phonePage: null as string | null },
+} as const
+
+/** The network the person named (--network, AGENT_NETWORK): testnet unless told. */
+export function readNetwork(env: Record<string, string | undefined>): Network {
+  try {
+    return networkOf(env.AGENT_NETWORK)
+  } catch {
+    throw new Error(`${said('AGENT_NETWORK')} is testnet or mainnet, not ${env.AGENT_NETWORK}`)
+  }
 }
 
 const HOST_NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/
@@ -58,6 +77,7 @@ export const FLAGS: Readonly<Record<string, string>> = {
   dir: 'AGENT_DIR',
   port: 'PORT',
   approver: 'AGENT_APPROVER',
+  network: 'AGENT_NETWORK',
 }
 
 /** A setting as the person may have given it: its flag, and the variable it stands for. */
@@ -135,6 +155,9 @@ export function readLocal(env: Record<string, string | undefined>, read: (file: 
 
 export function readConfig(env: Record<string, string | undefined>, read: (file: string) => string, home = homedir()): AgentConfig {
   const { dir, keyFile, apiKey, port, host } = local(env, read, home)
+  const network = readNetwork(env)
+  const net = NETWORKS[network]
+  const address = new RegExp(`^${net.prefix}[0-9a-z]+$`)
   const openCkb = Number(env.AGENT_OPEN_CKB ?? 20)
   if (!Number.isInteger(openCkb) || openCkb < 10 || openCkb > 1000) throw new Error(`${said('AGENT_OPEN_CKB')} is a whole number of CKB from 10 to 1,000`)
   const amount = (name: string, what: string) => {
@@ -146,8 +169,8 @@ export function readConfig(env: Record<string, string | undefined>, read: (file:
   const perPaymentCkb = amount('AGENT_PER_PAYMENT_CKB', 'the most one payment can be, in CKB')
   const totalCkb = amount('AGENT_TOTAL_CKB', 'the most all payments together can be, in CKB')
   const returnTo = env.AGENT_RETURN_TO
-  if (!returnTo) throw new Error(`${said('AGENT_RETURN_TO')} is not set: your testnet address, where a taken-out balance goes`)
-  if (!/^ckt1[0-9a-z]+$/.test(returnTo)) throw new Error(`${said('AGENT_RETURN_TO')} is a testnet address (ckt1...)`)
+  if (!returnTo) throw new Error(`${said('AGENT_RETURN_TO')} is not set: your ${network} address, where a taken-out balance goes`)
+  if (!address.test(returnTo)) throw new Error(`${said('AGENT_RETURN_TO')} is a ${network} address (${net.prefix}...)`)
   const fetchPrivate = env.AGENT_FETCH_PRIVATE ?? ''
   if (!['', '0', '1'].includes(fetchPrivate)) throw new Error('AGENT_FETCH_PRIVATE is 1 (fetch on this machine and its network too) or unset')
   const optional = (name: string) => (env[name] ? amount(name, '') : null)
@@ -164,12 +187,15 @@ export function readConfig(env: Record<string, string | undefined>, read: (file:
   for (const entry of allow ?? [])
     if (!HOST_NAME.test(entry) && !NODE_KEY.test(entry)) throw new Error(`${said('AGENT_ALLOW')} holds sellers' host names and payees' node keys (66 hex), separated by commas: not ${entry}`)
   const approver = env.AGENT_APPROVER || null
-  if (approver !== null && !/^ckt1[0-9a-z]+$/.test(approver)) throw new Error(`${said('AGENT_APPROVER')} is your testnet wallet's address (ckt1...)`)
+  if (approver !== null && !address.test(approver)) throw new Error(`${said('AGENT_APPROVER')} is your ${network} wallet's address (${net.prefix}...)`)
   for (const [name, v] of [['AGENT_RELAY', env.AGENT_RELAY], ['AGENT_PHONE_PAGE', env.AGENT_PHONE_PAGE]] as const)
     if (v && !/^https:\/\/[^\s/]+(\/[^\s]*)?$/.test(v)) throw new Error(`${name} is an https address`)
+  const phonePage = (env.AGENT_PHONE_PAGE || net.phonePage || '').replace(/\/$/, '') || null
+  if (approver !== null && !phonePage) throw new Error(`${said('AGENT_APPROVER')} needs a phone page, and phone approvals on mainnet come later: leave it out and approve on the approvals page on this computer`)
   const approvalKey = env.AGENT_APPROVAL_KEY ?? ''
   if (approvalKey.length < 16) throw new Error('AGENT_APPROVAL_KEY is made by the agent when it starts: start it with cellula-agent')
   return {
+    network,
     dir,
     keyFile,
     apiKey,
@@ -186,7 +212,7 @@ export function readConfig(env: Record<string, string | undefined>, read: (file:
     approvalKey,
     gateway: env.FIBER_GATEWAY,
     approver,
-    relay: (env.AGENT_RELAY || 'https://agent-relay.lusocryptolabs.com').replace(/\/$/, ''),
-    phonePage: (env.AGENT_PHONE_PAGE || 'https://testnet.cellula.id/agent').replace(/\/$/, ''),
+    relay: (env.AGENT_RELAY || net.relay).replace(/\/$/, ''),
+    phonePage,
   }
 }

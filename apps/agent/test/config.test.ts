@@ -157,3 +157,37 @@ test('settings that would loosen the agent by mistake are refused', () => {
   refused({ AGENT_OPEN_CKB: '5' })
   refused({ AGENT_OPEN_CKB: '2000' })
 })
+
+// A mainnet address of the same lock as PERSON.
+const MAIN = 'ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqgx5lf4pczpamsfam48evs0c8nvwqqa59qnnq6s3'
+
+test('testnet unless told: ckt1 addresses, the testnet relay and phone page', () => {
+  const c = readConfig(base, none)
+  assert.equal(c.network, 'testnet')
+  assert.equal(readConfig({ ...base, AGENT_NETWORK: 'testnet' }, none).network, 'testnet')
+  assert.throws(() => readConfig({ ...base, AGENT_RETURN_TO: MAIN }, none), /--return-to \(AGENT_RETURN_TO\) is a testnet address \(ckt1\.\.\.\)/)
+})
+
+test('on mainnet: ckb1 addresses, the mainnet relay, and no phone page unless told', () => {
+  const env = { ...base, AGENT_NETWORK: 'mainnet', AGENT_RETURN_TO: MAIN }
+  const c = readConfig(env, none)
+  assert.equal(c.network, 'mainnet')
+  assert.equal(c.returnTo, MAIN)
+  assert.equal(c.relay, 'https://agent-relay-mainnet.lusocryptolabs.com')
+  assert.equal(c.phonePage, null, 'phone approvals on mainnet come later')
+  assert.equal(readConfig({ ...env, AGENT_RELAY: 'https://relay.example/' }, none).relay, 'https://relay.example')
+  assert.throws(() => readConfig({ ...env, AGENT_RETURN_TO: PERSON }, none), /--return-to \(AGENT_RETURN_TO\) is a mainnet address \(ckb1\.\.\.\)/)
+  assert.throws(() => readConfig({ ...env, AGENT_APPROVER: PERSON }, none), /--approver \(AGENT_APPROVER\) is your mainnet wallet's address \(ckb1\.\.\.\)/)
+  assert.throws(() => readConfig({ ...env, AGENT_APPROVER: MAIN }, none), /phone approvals on mainnet come later/)
+  const told = readConfig({ ...env, AGENT_APPROVER: MAIN, AGENT_PHONE_PAGE: 'https://page.example/agent/' }, none)
+  assert.equal(told.phonePage, 'https://page.example/agent')
+  assert.equal(told.approver, MAIN)
+})
+
+test('--network on the line, and nothing but testnet or mainnet', () => {
+  const { env } = readArgs(['--network', 'mainnet', '--return-to', MAIN])
+  assert.deepEqual(env, { AGENT_NETWORK: 'mainnet', AGENT_RETURN_TO: MAIN })
+  assert.equal(readConfig({ ...base, ...env }, none).network, 'mainnet')
+  assert.throws(() => readConfig({ ...base, AGENT_NETWORK: 'Mainnet' }, none), /--network \(AGENT_NETWORK\) is testnet or mainnet, not Mainnet/)
+  assert.throws(() => readArgs(['--network', '']), /--network is empty/)
+})

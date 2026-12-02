@@ -18,6 +18,15 @@ import { JsonFile } from './store.ts'
 export const X402_VERSION = 2
 export const SCHEME = 'exact'
 export const FIBER_TESTNET = 'fiber:testnet'
+export const FIBER_MAINNET = 'fiber:mainnet'
+
+/** The x402 network name: `testnet` and `mainnet` as the kit names them, or a name given whole
+ * (fiber:testnet). Testnet when unset. */
+export function x402Network(network?: string): string {
+  if (network == null || network === '' || network === 'testnet') return FIBER_TESTNET
+  if (network === 'mainnet') return FIBER_MAINNET
+  return network
+}
 export const ASSET_CKB = 'ckb'
 
 export type Requirements = {
@@ -63,6 +72,8 @@ export type PaywallOptions = {
   price_ckb: string | number
   /** The invoice's payee as x402 names it: the LSP's node key for a shop hosted there. */
   payTo: string
+  /** testnet or mainnet (fiber:testnet or fiber:mainnet), testnet unless told: the network the
+   * shop's channel is on. */
   network?: string
   description?: string
   mimeType?: string
@@ -120,7 +131,7 @@ export type Paywall = ((req: http.IncomingMessage, res: http.ServerResponse) => 
  * answers 402 with a new invoice and returns false. A receipt is good for one request. */
 export function paywall(m: Merchant, o: PaywallOptions): Paywall {
   const price = shannonsOf(o.price_ckb)
-  const network = o.network ?? FIBER_TESTNET
+  const network = x402Network(o.network)
   const requirements = (invoice: string): Requirements => ({ scheme: SCHEME, network, asset: ASSET_CKB, amount: price.toString(), payTo: o.payTo, maxTimeoutSeconds: (o.valid_minutes ?? 10) * 60, extra: { invoice } })
 
   const verify = async (header: string | undefined): Promise<{ ok: true; paymentHash: string } | { ok: false; reason: string }> => {
@@ -198,7 +209,7 @@ export type PaidFetch = {
  * is refused with not_payable or over_cap, and nothing is paid. */
 export async function fetchPaid(url: string, init: RequestInit, pay: PayInvoice, o: { max_ckb?: string | number | null; network?: string; fetch?: typeof fetch } = {}): Promise<PaidFetch> {
   const f = o.fetch ?? fetch
-  const network = o.network ?? FIBER_TESTNET
+  const network = x402Network(o.network)
   const first = await f(url, init)
   if (first.status !== 402) return { response: first, paid: null }
   const required = decode<PaymentRequired>(first.headers.get('payment-required')) ?? ((await first.json().catch(() => null)) as PaymentRequired | null)

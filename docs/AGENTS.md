@@ -1,7 +1,9 @@
 # Agents and HTTP 402
 
 An agent can hold its own Fiber balance and pay for APIs by itself, within caps a person sets. A
-seller puts a paywall in front of a route and answers HTTP 402 with a Fiber invoice. Testnet only.
+seller puts a paywall in front of a route and answers HTTP 402 with a Fiber invoice. Testnet by
+default (`fiber:testnet`); on mainnet (`fiber:mainnet`) through Nucleus, between its tenants only
+for now. An agent pays a 402 only on the network it runs on. Phone approvals on mainnet come later.
 
 - `packages/merchant/src/agent.ts`: the agent. Pays invoices that name their amount, checks the
   caps before the signer is asked, keeps each receipt, takes the balance out.

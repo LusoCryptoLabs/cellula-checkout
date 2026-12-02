@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { Merchant } from '../src/merchant.ts'
 import { Agent } from '../src/agent.ts'
 import { MerchantError } from '../src/errors.ts'
-import { paywall, fetchPaid, decode, encode, Receipts, type PaymentRequired, type PaymentPayload, type SettlementResponse, type PayInvoice } from '../src/x402.ts'
+import { paywall, fetchPaid, decode, encode, Receipts, FIBER_MAINNET, FIBER_TESTNET, x402Network, type PaymentRequired, type PaymentPayload, type SettlementResponse, type PayInvoice } from '../src/x402.ts'
 import { FakeNet, FakePayer, FakeShop } from './fake-payer.ts'
 
 const dir = () => mkdtempSync(path.join(tmpdir(), 'x402-'))
@@ -239,4 +239,36 @@ test('one receipt opens one request across all the paywalls of a shop', async ()
   assert.equal(await receipts.use(bill.hash), false)
   // Kept across a restart.
   assert.ok(new Receipts(path.join(d, 'used.json')).has(bill.hash))
+})
+
+test('on mainnet the paywall asks fiber:mainnet, a mainnet agent pays it, and the networks never cross', async () => {
+  const w = await world({ network: 'mainnet' })
+  try {
+    const r = await fetch(w.url)
+    assert.equal(r.status, 402)
+    assert.equal(decode<PaymentRequired>(r.headers.get('payment-required'))!.accepts[0]!.network, 'fiber:mainnet')
+    assert.equal(await code(fetchPaid(w.url, {}, w.pay)), 'not_payable 422', 'a testnet agent, the default, pays nothing')
+    assert.equal(w.payer.pays.length, 0)
+    const done = await fetchPaid(w.url, {}, w.pay, { network: 'mainnet' })
+    assert.equal(done.response.status, 200)
+    assert.equal(decode<SettlementResponse>(done.response.headers.get('payment-response'))!.network, 'fiber:mainnet')
+    assert.equal(w.served(), 1)
+  } finally {
+    await w.close()
+  }
+  const t = await world()
+  try {
+    assert.equal(await code(fetchPaid(t.url, {}, t.pay, { network: 'mainnet' })), 'not_payable 422', 'a mainnet agent pays no testnet seller')
+    assert.equal(t.payer.pays.length, 0)
+  } finally {
+    await t.close()
+  }
+})
+
+test('x402 names the network: fiber:testnet unless told, fiber:mainnet on mainnet', () => {
+  assert.equal(x402Network(), FIBER_TESTNET)
+  assert.equal(x402Network('testnet'), 'fiber:testnet')
+  assert.equal(x402Network('mainnet'), FIBER_MAINNET)
+  assert.equal(FIBER_MAINNET, 'fiber:mainnet')
+  assert.equal(x402Network('fiber:mainnet'), 'fiber:mainnet', 'a name given whole is kept')
 })
