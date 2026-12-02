@@ -199,4 +199,4 @@ session's own refusal of an opening at the LSP's cap per wallet.
 scripts/build.mjs room` then run `dist-room/room-drill.mjs` until it says done.
 `scripts/e2e.ts` runs a shop and a payer on testnet through LSP3:
 `node scripts/build.mjs e2e && E2E_KEYS=<file of two keys> node dist-e2e/e2e.mjs` (each key about
-700 test CKB the first time: the opening fee is once per wallet).
+1,500 test CKB the first time: the opening fee, about US$1, is once per wallet).

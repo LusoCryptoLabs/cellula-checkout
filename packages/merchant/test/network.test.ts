@@ -17,7 +17,7 @@ const plain = (c: FiberConfig) => {
   return { ...rest, hasFeeCap: !!openingFeeCap }
 }
 
-test('testnet is the default, and LSP3 as it was', () => {
+test('testnet is the default, LSP3 with the dollar cap of mainnet', () => {
   const t = lsp3Testnet()
   assert.deepEqual(plain(t), {
     gateway: LAB_GATEWAY,
@@ -31,7 +31,8 @@ test('testnet is the default, and LSP3 as it was', () => {
     lockName: 'cellula-fiber-merchant:signer',
     invoiceDescription: 'Payment',
     item: 'payment',
-    hasFeeCap: false,
+    openingFeeMost: 2000n * CKB,
+    hasFeeCap: true,
   })
   assert.equal(t.ownerKey('0xab'), 'cellula-fiber-merchant:0xab')
   assert.deepEqual(plain(lspConfig()), plain(t))
@@ -62,12 +63,12 @@ test('mainnet is Nucleus: its gateway, node, lock, currency and public mainnet n
   assert.throws(() => lspConfig('Mainnet' as 'mainnet'), /testnet or mainnet/)
 })
 
-test("the agent's config: 500 CKB on testnet as before, the dollar cap on mainnet", () => {
+test("the agent's config: the dollar cap on both networks", () => {
   const t = agentConfig()
   assert.equal(t.gateway, LAB_GATEWAY)
   assert.equal(t.currency, 'Fibt')
-  assert.equal(t.openingFeeMost, 500n * CKB)
-  assert.equal(t.openingFeeCap, undefined)
+  assert.equal(t.openingFeeMost, 2000n * CKB)
+  assert.equal(t.openingFeeCap?.most, 3)
   assert.equal(t.lockName, 'pay-with-fiber-agent:signer')
   assert.equal(t.ownerKey('0xab'), 'pay-with-fiber-agent:0xab')
   assert.deepEqual(t.spend, { min: 10n, max: 1000n, default: 20n })
@@ -129,11 +130,14 @@ test('a price that lies never lifts the cap past 10,000 CKB', async () => {
   assert.equal(await accepts(m, 10_001n), false)
 })
 
-test("the control: testnet's caps as they were refuse the same 1,235 CKB fee", async () => {
-  // The agent's fixed 500 CKB, and the merchant's 1,000 (the session's own default).
-  assert.equal(await accepts(agentConfig('testnet'), 500n), true)
-  assert.equal(await accepts(agentConfig('testnet'), 1235n), false)
-  assert.equal(await accepts(lsp3Testnet(), 1000n), true)
-  assert.equal(await accepts(lsp3Testnet(), 1235n), false)
-  assert.equal(await accepts(agentConfig('mainnet', undefined, { price: async () => 0.00081 }), 1235n), true)
+test('testnet takes the 1,235 CKB fee its LSP asks today, under the same dollar cap', async () => {
+  const price = async () => 0.00081
+  assert.equal(await accepts(agentConfig('testnet', undefined, { price }), 1235n), true)
+  assert.equal(await accepts(lsp3Testnet(undefined, { price }), 1235n), true)
+  assert.equal(await accepts(lsp3Testnet(undefined, { price }), 3704n), false, 'above US$3')
+  // The control: the caps testnet had before (the agent's fixed 500 CKB, the session's own 1,000)
+  // refuse the same fee, which is why a new testnet wallet could not open.
+  const { openingFeeCap: _c, ...bare } = lsp3Testnet()
+  assert.equal(await accepts({ ...bare, openingFeeMost: 500n * CKB }, 1235n), false)
+  assert.equal(await accepts({ ...bare, openingFeeMost: undefined }, 1235n), false)
 })

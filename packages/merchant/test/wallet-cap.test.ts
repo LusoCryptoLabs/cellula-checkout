@@ -46,7 +46,8 @@ async function shopOpening(answer: unknown) {
     return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } })
   }) as typeof fetch
   const file = path.join(mkdtempSync(path.join(tmpdir(), 'merchant-cap-')), 'channel.json')
-  const session = new FiberSession(nodeHost({ file, restart: () => {} }), lsp3Testnet())
+  // The price for the opening fee's dollar cap given here, so the only thing fetched is the LSP's terms.
+  const session = new FiberSession(nodeHost({ file, restart: () => {} }), lsp3Testnet(undefined, { price: async () => 0.00081 }))
   const wallet = new ccc.SignerCkbPrivateKey(new ccc.ClientPublicTestnet(), '0x' + '01'.repeat(32))
   const lock = (await wallet.getRecommendedAddressObj()).script
   let said = ''

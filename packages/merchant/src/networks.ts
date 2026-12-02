@@ -10,8 +10,9 @@ import { ckbUsd } from './price.ts'
 // The secp256k1 lock's code hash, the same on both networks: the LSP's share of a close goes to it.
 const SECP256K1 = '0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8'
 
-/** LSP3 on testnet, as the Cellula wallet uses it. */
-export function lsp3Testnet(gateway = LAB_GATEWAY): FiberConfig {
+/** LSP3 on testnet, as the Cellula wallet uses it. Its opening fee is set in dollars too, so the
+ * cap is the same as on mainnet: US$3 at the kit's own price, 2,000 CKB while no price can be read. */
+export function lsp3Testnet(gateway = LAB_GATEWAY, o: NucleusOptions = {}): FiberConfig {
   return {
     gateway,
     lspPubkey: LSP3_NODE.pubkey,
@@ -27,6 +28,8 @@ export function lsp3Testnet(gateway = LAB_GATEWAY): FiberConfig {
     lockName: 'cellula-fiber-merchant:signer',
     invoiceDescription: 'Payment',
     item: 'payment',
+    openingFeeMost: BigInt(OPENING_FEE_NO_PRICE_CKB) * 100_000_000n,
+    openingFeeCap: { most: o.feeCapUsd ?? OPENING_FEE_CAP_USD, price: o.price ?? ckbUsd() },
   }
 }
 
@@ -43,7 +46,7 @@ export type NucleusOptions = {
  * be read, never more than 10,000 CKB (fees.ts FEE_CEILING). */
 export function nucleusMainnet(gateway = NUCLEUS_GATEWAY, o: NucleusOptions = {}): FiberConfig {
   return {
-    ...lsp3Testnet(gateway),
+    ...lsp3Testnet(gateway, o),
     lspPubkey: NUCLEUS_NODE.pubkey,
     lspShutdown: { code_hash: SECP256K1, hash_type: 'type', args: NUCLEUS_NODE.shutdownArgs },
     ckbNodes: [...MAINNET_CKB_NODES],
@@ -55,7 +58,7 @@ export function nucleusMainnet(gateway = NUCLEUS_GATEWAY, o: NucleusOptions = {}
 
 /** The LSP of a network: LSP3 on testnet, Nucleus on mainnet. */
 export function lspConfig(network: Network = 'testnet', gateway?: string, o: NucleusOptions = {}): FiberConfig {
-  return networkOf(network) === 'mainnet' ? nucleusMainnet(gateway, o) : lsp3Testnet(gateway)
+  return networkOf(network) === 'mainnet' ? nucleusMainnet(gateway, o) : lsp3Testnet(gateway, o)
 }
 
 /** A public CKB client of a network, for the key that funds a channel. */
@@ -72,8 +75,6 @@ export function agentConfig(network: Network = 'testnet', gateway?: string, nucl
     lockName: 'pay-with-fiber-agent:signer',
     spend: { min: 10n, max: 1000n, default: 20n },
     // The LSP's opening fee, as NPM.md tells the person: a gateway asking more at the opening is refused
-    // before anything is spent. On testnet a fixed 500 CKB; on mainnet Nucleus's cap in dollars
-    // (start.ts nucleusMainnet), as its fee is set in dollars.
-    ...(net === 'testnet' ? { openingFeeMost: 500n * 100_000_000n } : {}),
+    // before anything is spent. The cap is in dollars on both networks, as both LSPs set the fee in dollars.
   }
 }

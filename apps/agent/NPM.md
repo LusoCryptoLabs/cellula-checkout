@@ -20,10 +20,10 @@ cmd, bash or zsh.
    npx cellula-agent key
    ```
 
-2. Fund that address with testnet CKB from the [faucet](https://faucet.nervos.org). 700 CKB
-   covers its first channel of 20 CKB, with the LSP's opening fee if it asks one (it opens no channel if the
-   LSP asks more than it can pay), and the change it needs. The fee is set by each LSP; the testnet
-   LSP asks none today.
+2. Fund that address with testnet CKB from the [faucet](https://faucet.nervos.org). 1,500 CKB
+   covers its first channel of 20 CKB, with the LSP's opening fee (it opens no channel if the LSP asks
+   more than US$3), and the change it needs. The fee is set by each LSP; the testnet LSP asks about
+   US$1 today, about 1,235 test CKB.
 
 3. Start it, with your own testnet address and your limits, and leave it running:
 
