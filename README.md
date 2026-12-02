@@ -1,7 +1,9 @@
 # Cellula Checkout
 
 Take Fiber payments on a website, and let an AI agent pay for APIs from its own Fiber balance, on
-CKB. It runs on the CKB testnet today; mainnet is not served yet. The product was first called
+CKB. It runs on the CKB testnet by default, and on mainnet through Nucleus, our LSP, when asked
+(`network: 'mainnet'`, `--network mainnet`). On mainnet it pays and is paid only between tenants
+of Nucleus for now. The product was first called
 Pay with Fiber: the button still says "Pay with Fiber", and the files and the workspace packages
 keep that name.
 
@@ -37,8 +39,11 @@ npm test
 npm run build      # packages/merchant/dist/merchant.mjs and each app's dist/
 ```
 
-The tests run offline against fakes. Running a shop or an agent for real needs testnet CKB from
-the faucet (https://faucet.nervos.org) and talks to LSP3, the hosted Fiber LSP on testnet. The
+The tests run offline against fakes. Running a shop or an agent for real on testnet needs testnet
+CKB from the faucet (https://faucet.nervos.org) and talks to LSP3, the hosted Fiber LSP on testnet.
+On mainnet it talks to Nucleus and needs real CKB: about 1,420 CKB for a first channel of 20 CKB,
+with Nucleus's opening fee of about US$1 (about 1,235 CKB on 2026-12-02), the 100 CKB reserve and
+the change. The routing fee is 0.3% at most. The
 channel signer is here compiled; its source is not. `vendor/fiber-session/VENDORED.md` says what
 the build is, its hashes and its licences.
 

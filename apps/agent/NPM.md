@@ -1,10 +1,12 @@
 # cellula-agent
 
-Your AI agent's own Fiber balance, on the CKB test network. It pays APIs that answer HTTP 402
-(x402) by itself, within limits you set, and waits for your approval above an amount you choose.
-Claude and other MCP clients drive it through [cellula-mcp](https://www.npmjs.com/package/cellula-mcp).
+Your AI agent's own Fiber balance, on CKB: the test network by default, mainnet with
+`--network mainnet`. It pays APIs that answer HTTP 402 (x402) by itself, within limits you set,
+and waits for your approval above an amount you choose. Claude and other MCP clients drive it
+through [cellula-mcp](https://www.npmjs.com/package/cellula-mcp).
 
-**Test network only.** Its key file is its balance: keep on it only what you would not miss.
+Its key file is its balance: keep on it only what you would not miss. The steps below are for the
+test network; [On mainnet](#on-mainnet) says what changes.
 
 ## Start
 
@@ -56,6 +58,33 @@ A client that takes a JSON config takes this:
 Tested with Claude Code and with mcphost driving a local model (qwen2.5 14B on Ollama): both
 paid, and both were refused past a limit and said why.
 
+## On mainnet
+
+Add `--network mainnet` to `key` and to the run (`status` and `take-out` need nothing more). The key
+file is the same; on mainnet its address starts with `ckb1`, and `--return-to` must too.
+
+```sh
+npx cellula-agent key --network mainnet
+npx cellula-agent --network mainnet --return-to ckb1...your-address --per-payment 1 --total 10 --day 2 --approve-above 0.5
+```
+
+What it costs to start, at the price of 2026-12-02:
+
+- the LSP's opening fee, about US$1 (about 1,235 CKB), once per address. The agent accepts up to
+  US$3 at a CKB price it reads from cellula.id, never from the LSP; when it cannot read one, up to
+  2,000 CKB. A fee above that is refused before anything is spent;
+- the 100 CKB reserve, which comes back when the channel closes;
+- what its channel holds to spend (`--open`, 20 by default);
+- and the change, about 61 CKB.
+
+About 1,420 CKB in all for a 20 CKB channel. Each payment pays Fiber's routing fee on top, 0.3%
+at most.
+
+On mainnet it pays through Nucleus, our LSP, and for now it pays only sellers that are also
+Nucleus's tenants: there is no route to the rest of the Fiber network yet. Phone approvals on
+mainnet come later: `--approver` is refused there, and the approvals page on your computer works
+as on testnet. Connect cellula-mcp without `-e CELLULA_NETWORK=testnet`; mainnet is its default.
+
 ## When you are done
 
 ```sh
@@ -77,26 +106,27 @@ Set when you start it. Nothing your agent is told can change them.
 
 | setting | |
 | --- | --- |
-| `--return-to` | required: your testnet address. A taken-out balance goes there and nowhere else |
+| `--return-to` | required: your address (`ckt1` on testnet, `ckb1` on mainnet). A taken-out balance goes there and nowhere else |
 | `--per-payment` | required: the most one payment can be, in CKB |
 | `--total` | required: the most all payments together can be, in CKB |
 | `--day` | the most in any 24 hours |
 | `--approve-above` | above this, a payment waits for you on your approvals page |
-| `--approver` | your Cellula wallet's testnet address: approve, refuse, stop and take out from your phone, signed by it |
+| `--network` | `testnet` (the default) or `mainnet` |
+| `--approver` | your Cellula wallet's testnet address: approve, refuse, stop and take out from your phone, signed by it (testnet only for now) |
 | `--allow` | the sellers' host names (and payees' node keys) it may pay, separated by commas |
 | `--open` | what its channel holds to spend, 10 to 1,000 (20) |
 | `--dir` | where its keys and payments are (`.cellula-agent` in your home folder) |
 | `--port` | its API's port (8280); cellula-mcp then needs `-e CELLULA_AGENT_URL=http://127.0.0.1:<port>` |
 
-Each can also be set in the environment: `AGENT_RETURN_TO`, `AGENT_PER_PAYMENT_CKB`,
+Each can also be set in the environment: `AGENT_NETWORK`, `AGENT_RETURN_TO`, `AGENT_PER_PAYMENT_CKB`,
 `AGENT_TOTAL_CKB`, `AGENT_DAY_CKB`, `AGENT_APPROVE_ABOVE_CKB`, `AGENT_APPROVER`, `AGENT_ALLOW`,
 `AGENT_OPEN_CKB`, `AGENT_DIR`, `PORT`. One given on the line wins.
 
 It also never fetches an address on your computer or your network, and its API listens on your
 computer only.
 
-The limits count what sellers ask. Fiber's routing fee comes on top: 0.5% on the test network's
-LSP on 2026-11-01, and never more than 1% plus 0.01 CKB a payment, which its signer refuses.
+The limits count what sellers ask. Fiber's routing fee comes on top: 0.3% of each payment at
+most, on either network.
 
 Start it in your own terminal, not through your AI agent: the link to your approvals page is
 printed there. And an AI agent that can read files or run commands on your computer can read

@@ -1,6 +1,6 @@
 # Fiber agent (cellula-agent on npm)
 
-An agent's own Fiber balance on testnet. It pays invoices and sellers' HTTP 402 answers by itself,
+An agent's own Fiber balance on testnet (the default) or mainnet. It pays invoices and sellers' HTTP 402 answers by itself,
 within caps the person sets, over an HTTP API on 127.0.0.1 that cellula-mcp (or any program with
 its key) calls. See `docs/AGENTS.md` for the model and the 402 shape. Published as `cellula-agent`:
 `NPM.md` is its README there, `scripts/pack.mjs` makes the package in `npm/`.
@@ -19,6 +19,16 @@ each LSP; the testnet LSP asks none today. 700 CKB covers a 20 CKB channel with 
 node dist/agent.mjs --return-to ckt1... --open 20 --per-payment 1 --total 10
 ```
 
+On mainnet, `--network mainnet` (`AGENT_NETWORK=mainnet`) on `key` and on the run. The
+agent then uses Nucleus (`https://lsp.cellula.id/lsp`), a `ckb1` return address, mainnet CKB nodes
+and the relay at https://agent-relay-mainnet.lusocryptolabs.com. Nucleus's opening fee is about
+US$1 (about 1,235 CKB on 2026-12-02), so the first channel of 20 CKB needs about 1,420 CKB with the
+100 CKB reserve and the change. The fee's cap is US$3 at the CKB price read from
+`https://cellula.id/api/price` (never from the LSP's gateway), 2,000 CKB when no price can be read,
+and never more than 10,000 CKB (`networks.ts` nucleusMainnet). The routing fee is 0.3% at most. On
+mainnet it pays only sellers that are tenants of Nucleus for now. There is no phone page on mainnet
+yet: `--approver` is refused there unless `AGENT_PHONE_PAGE` names one.
+
 The flags are the one way to set it that reads the same in PowerShell, cmd and bash, which share
 no `NAME=value command` (`config.ts` FLAGS). Each stands for an environment variable, which works
 too; one on the line wins:
@@ -27,14 +37,15 @@ too; one on the line wins:
 | --- | --- |
 | `--return-to`, `--per-payment`, `--total` | `AGENT_RETURN_TO`, `AGENT_PER_PAYMENT_CKB`, `AGENT_TOTAL_CKB` |
 | `--day`, `--approve-above`, `--allow`, `--open` | `AGENT_DAY_CKB`, `AGENT_APPROVE_ABOVE_CKB`, `AGENT_ALLOW`, `AGENT_OPEN_CKB` |
-| `--dir`, `--port`, `--approver` | `AGENT_DIR`, `PORT`, `AGENT_APPROVER` |
+| `--dir`, `--port`, `--approver`, `--network` | `AGENT_DIR`, `PORT`, `AGENT_APPROVER`, `AGENT_NETWORK` |
 
 | setting | |
 | --- | --- |
 | `AGENT_DIR` | the channel and the payments, keep it like a key (`~/.cellula-agent`) |
 | `AGENT_KEY_FILE` | the agent's key (`key` in `AGENT_DIR`) |
 | `AGENT_API_KEY` or `AGENT_API_KEY_FILE` | the local API's key, 16 characters or more (`api.key` in `AGENT_DIR`) |
-| `AGENT_RETURN_TO` | required: the person's address a taken-out balance goes to |
+| `AGENT_NETWORK` | `testnet` (the default) or `mainnet` |
+| `AGENT_RETURN_TO` | required: the person's address a taken-out balance goes to (`ckt1` on testnet, `ckb1` on mainnet) |
 | `AGENT_OPEN_CKB` | what the channel holds to spend, 10 to 1,000 (20) |
 | `AGENT_PER_PAYMENT_CKB`, `AGENT_TOTAL_CKB` | required: the most one payment can be, and all together |
 | `PORT`, `HOST` | 8280 on 127.0.0.1; `HOST` can be `::1` or `localhost`, nothing off this machine |
@@ -42,8 +53,8 @@ too; one on the line wins:
 | `AGENT_DAY_CKB` | optional: the most in any 24 hours, counted back from each payment |
 | `AGENT_ALLOW` | optional: the sellers' host names and payees' node keys it may pay, separated by commas; unset, any |
 | `AGENT_APPROVE_ABOVE_CKB` | optional: a payment above this waits for your approval on the approvals page; below the per-payment cap |
-| `AGENT_APPROVER` | optional: the person's wallet address (ckt1), whose signatures approve, refuse, stop, resume and take out from the phone; unset, no phone |
-| `AGENT_RELAY`, `AGENT_PHONE_PAGE` | the relay (https://agent-relay.lusocryptolabs.com) and the phone page (https://testnet.cellula.id/agent), https only |
+| `AGENT_APPROVER` | optional: the person's wallet address (ckt1, or ckb1 on mainnet), whose signatures approve, refuse, stop, resume and take out from the phone; unset, no phone |
+| `AGENT_RELAY`, `AGENT_PHONE_PAGE` | the relay and the phone page, https only. Testnet: https://agent-relay.lusocryptolabs.com and https://testnet.cellula.id/agent. Mainnet: https://agent-relay-mainnet.lusocryptolabs.com and no page yet |
 
 It does not start without the caps and the return address. Until the address holds enough it says
 so and tries again every minute. It starts itself again when a channel is renewed, so it needs no
@@ -117,7 +128,7 @@ relay binds a token to its first approver.
 - The key file and `AGENT_DIR` are the balance: whoever can read them, someone with your account on
   this machine included, can spend it, caps or not, as with any wallet on a computer. Keep on the
   agent only what you would lose without much thought.
-- Testnet only.
+- On mainnet it holds real CKB: the same rules apply, with more at stake.
 
 ## API
 
