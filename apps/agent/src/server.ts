@@ -1,4 +1,4 @@
-// An agent's own Fiber balance on testnet, run by the person on the machine their agent runs on:
+// An agent's own Fiber balance on testnet (the default) or mainnet, run by the person on the machine their agent runs on:
 // a channel opened from the agent's own key, paying invoices and sellers' HTTP 402 answers within
 // the caps set here, over an HTTP API on 127.0.0.1 that cellula-mcp (or any program with the key)
 // calls. Taking out sends the balance to AGENT_RETURN_TO, the person's address, and nowhere else.
@@ -6,6 +6,7 @@
 //   cellula-agent key       makes the agent's key and the API key in ~/.cellula-agent (never over
 //                           one) and says the address to fund
 //   cellula-agent --return-to ckt1... --per-payment 1 --total 10
+//   cellula-agent --network mainnet --return-to ckb1... --per-payment 1 --total 10
 //   optional: --day 2  --approve-above 0.5  --allow api.example.com,02ab...  --open 20  --dir  --port 8280
 //
 // Each flag stands for an environment variable (config.ts FLAGS), which works too: AGENT_RETURN_TO,
@@ -26,25 +27,27 @@ import { ccc } from '@ckb-ccc/core'
 import { startAgent, openAgent } from '../../../packages/merchant/src/agent-start.ts'
 import { serveAgent } from '../../../packages/merchant/src/agent-http.ts'
 import { RESERVE_CKB } from '../../../packages/merchant/src/lsp3.ts'
+import { clientOf } from '../../../packages/merchant/src/start.ts'
 import { Phone } from '../../../packages/merchant/src/agent-phone.ts'
 import { phoneToken } from '../../../packages/merchant/src/phone-sign.ts'
-import { defaultDir, homePath, readArgs, readConfig, readLocal } from './config.ts'
+import { defaultDir, homePath, readArgs, readConfig, readLocal, readNetwork } from './config.ts'
 import { keepPrivate } from './private-dir.ts'
 
 // Set by the build from apps/agent/package.json (scripts/build.mjs).
 declare const __AGENT_VERSION__: string
 const VERSION = typeof __AGENT_VERSION__ === 'string' ? __AGENT_VERSION__ : 'source'
 
-const HELP = `cellula-agent ${VERSION}: an AI agent's own Fiber balance on the CKB test network
+const HELP = `cellula-agent ${VERSION}: an AI agent's own Fiber balance on CKB, testnet or mainnet
 
   cellula-agent key        make the agent's key and API key (in ~/.cellula-agent), say the address to fund
   cellula-agent status     what the running agent holds, has spent and has left
   cellula-agent take-out   close its balance and send it to your --return-to address
   cellula-agent            run it; it needs:
-      --return-to ckt1...      your testnet address: where a taken-out balance goes
+      --return-to ckt1...      your address: where a taken-out balance goes (ckb1... on mainnet)
       --per-payment 1          the most one payment can be, in CKB
       --total 10               the most all payments together can be, in CKB
     and can take:
+      --network testnet        testnet (the default) or mainnet; give it to key too
       --day 2                  the most in any 24 hours
       --approve-above 0.5      above this a payment waits for your approval on your approvals page
       --allow a.example,b.example  the sellers' host names (and payees' node keys) it may pay
@@ -52,11 +55,17 @@ const HELP = `cellula-agent ${VERSION}: an AI agent's own Fiber balance on the C
       --dir ~/.cellula-agent   where its keys and payments are
       --port 8280              its API's port
       --approver ckt1...       your wallet: approve, refuse, stop and take out from your phone, signed with it
+                               (testnet only for now: phone approvals on mainnet come later)
 
-The same in any shell. Each is also an environment variable: AGENT_RETURN_TO, AGENT_PER_PAYMENT_CKB,
-AGENT_TOTAL_CKB, AGENT_DAY_CKB, AGENT_APPROVE_ABOVE_CKB, AGENT_ALLOW, AGENT_OPEN_CKB, AGENT_DIR, PORT.
+The same in any shell. Each is also an environment variable: AGENT_NETWORK, AGENT_RETURN_TO,
+AGENT_PER_PAYMENT_CKB, AGENT_TOTAL_CKB, AGENT_DAY_CKB, AGENT_APPROVE_ABOVE_CKB, AGENT_ALLOW,
+AGENT_OPEN_CKB, AGENT_DIR, PORT.
 Its API is on http://127.0.0.1:8280 for cellula-mcp; your approvals page's link is printed when it starts.
-Test network only: keep on it only what you would not miss. https://testnet.cellula.id/agent`
+
+On mainnet it pays through Nucleus, our LSP, and only sellers that are its tenants for now. Its first
+channel needs about 1,420 CKB: the opening fee of about US$1 (about 1,235 CKB), the 100 CKB reserve,
+the 20 CKB channel and the change. Each payment pays a routing fee of 0.3% on top. Its key file is
+its balance: keep on it only what you would not miss. https://testnet.cellula.id/agent`
 
 const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`)
 
@@ -105,6 +114,14 @@ if (sub !== undefined && !['key', 'run', 'status', 'take-out'].includes(sub)) {
 if (sub === 'key') {
   // Never over a key already there: it may hold a balance.
   const env = process.env
+  // Read first: a network misspelt makes no key.
+  let network: 'testnet' | 'mainnet' = 'testnet'
+  try {
+    network = readNetwork(env)
+  } catch (e) {
+    console.error(`cellula-agent key: ${e instanceof Error ? e.message : String(e)}`)
+    process.exit(1)
+  }
   const dir = env.AGENT_DIR ? homePath(env.AGENT_DIR) : defaultDir()
   const keyFile = env.AGENT_KEY_FILE ? homePath(env.AGENT_KEY_FILE) : path.join(dir, 'key')
   const apiKeyFile = env.AGENT_API_KEY_FILE ? homePath(env.AGENT_API_KEY_FILE) : path.join(dir, 'api.key')
@@ -122,12 +139,18 @@ if (sub === 'key') {
   }
   ownerOnly(dir, [keyFile, apiKeyFile])
   const key = readFileSync(keyFile, 'utf8').trim()
-  const address = await new ccc.SignerCkbPrivateKey(new ccc.ClientPublicTestnet(), key.startsWith('0x') ? key : `0x${key}`).getRecommendedAddress()
+  const address = await new ccc.SignerCkbPrivateKey(clientOf(network), key.startsWith('0x') ? key : `0x${key}`).getRecommendedAddress()
   console.log(made.length ? `made ${made.join('\nmade ')}` : `the keys are there already: ${keyFile}, ${apiKeyFile}`)
-  console.log(`\nthe agent's testnet address: ${address}`)
-  console.log("fund it with testnet CKB (https://faucet.nervos.org): 700 for its first channel of 20 CKB, the LSP's opening fee if it asks one, and the change")
-  console.log('\nthen start it with your own testnet address and your limits:')
-  console.log('  npx cellula-agent --return-to ckt1... --per-payment 1 --total 10')
+  console.log(`\nthe agent's ${network} address: ${address}`)
+  if (network === 'mainnet') {
+    console.log('fund it with about 1,420 CKB for its first channel of 20 CKB: the opening fee of about US$1 (about 1,235 CKB), paid once, the 100 CKB reserve, and the change')
+    console.log('\nthen start it with your own mainnet address and your limits:')
+    console.log('  npx cellula-agent --network mainnet --return-to ckb1... --per-payment 1 --total 10')
+  } else {
+    console.log("fund it with testnet CKB (https://faucet.nervos.org): 700 for its first channel of 20 CKB, the LSP's opening fee if it asks one, and the change")
+    console.log('\nthen start it with your own testnet address and your limits:')
+    console.log('  npx cellula-agent --return-to ckt1... --per-payment 1 --total 10')
+  }
   process.exit(0)
 }
 
@@ -238,6 +261,7 @@ const phoneKeys = (() => {
   return { token: String(kept.token), secret: String(kept.secret) }
 })()
 const started = await startAgent({
+  network: cfg.network,
   dir: cfg.dir,
   key: readFileSync(cfg.keyFile, 'utf8').trim(),
   openCkb: cfg.openCkb,
@@ -253,18 +277,18 @@ const started = await startAgent({
   console.error(`the agent did not start: ${e instanceof Error ? e.message : String(e)}`)
   process.exit(1)
 })
-await serveAgent(started.agent, { port: cfg.port, host: cfg.host, apiKey: cfg.apiKey, address: started.address, fetchPrivate: cfg.fetchPrivate, approvalKey: cfg.approvalKey, log })
-log(`agent API on ${base}; its address ${started.address}; money goes back to ${cfg.returnTo}`)
+await serveAgent(started.agent, { port: cfg.port, host: cfg.host, apiKey: cfg.apiKey, address: started.address, fetchPrivate: cfg.fetchPrivate, approvalKey: cfg.approvalKey, network: cfg.network, log })
+log(`agent API on ${base}, ${cfg.network}; its address ${started.address}; money goes back to ${cfg.returnTo}`)
 // Each limit said, and each one left off said too, so nothing is off without the person reading it.
 log(`caps: ${cfg.perPaymentCkb} CKB a payment, ${cfg.totalCkb} CKB in all, ${cfg.dayCkb ? `${cfg.dayCkb} CKB in any 24 hours` : 'no 24-hour cap (--day)'}`)
 log(cfg.approveAboveCkb ? `a payment above ${cfg.approveAboveCkb} CKB waits for your approval` : 'no payment waits for your approval (--approve-above)')
 log(cfg.allow ? `pays only: ${cfg.allow.join(', ')}` : 'pays any seller (--allow names the ones it may pay)')
 log(`your approvals page (keep this link to yourself, it is the page's key): ${base}/approvals/sign-in?key=${cfg.approvalKey}`)
-if (phoneKeys && cfg.approver) {
+if (phoneKeys && cfg.approver && cfg.phonePage) {
   const phone = new Phone({ agent: started.agent, relay: cfg.relay, page: cfg.phonePage, token: phoneKeys.token, secret: phoneKeys.secret, address: started.address, approver: cfg.approver, returnTo: cfg.returnTo, client: started.wallet.client, file: phoneFile, log })
   phone.start()
   log(`your phone page (keep it on your phone; it shows the agent, and only your wallet ${cfg.approver.slice(0, 12)}...${cfg.approver.slice(-6)} can act there): ${phone.url()}`)
-} else log('no phone page (--approver names your wallet for one)')
+} else log(cfg.network === 'mainnet' ? 'no phone page: phone approvals on mainnet come later' : 'no phone page (--approver names your wallet for one)')
 if (cfg.fetchPrivate) log('AGENT_FETCH_PRIVATE=1: fetch reaches this machine and its network too, for testing a seller here')
 
 // Taken out already: a new channel once its address holds enough for one (openAgent starts over for
