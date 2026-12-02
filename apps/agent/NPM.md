@@ -85,6 +85,10 @@ Nucleus's tenants: there is no route to the rest of the Fiber network yet. Phone
 mainnet come later: `--approver` is refused there, and the approvals page on your computer works
 as on testnet. Connect cellula-mcp without `-e CELLULA_NETWORK=testnet`; mainnet is its default.
 
+Nucleus opens to new wallets in steps. Until it opens, it refuses a new address with "this LSP is
+not open to new wallets yet" before any CKB leaves the address; https://status.cellula.id says when
+it opens.
+
 ## When you are done
 
 ```sh

@@ -28,7 +28,7 @@ US$1 (about 1,235 CKB on 2026-12-02), so the first channel of 20 CKB needs about
 `https://cellula.id/api/price` (never from the LSP's gateway), 2,000 CKB when no price can be read,
 and never more than 10,000 CKB (`networks.ts` nucleusMainnet). The routing fee is 0.3% at most. On
 mainnet it pays only sellers that are tenants of Nucleus for now. There is no phone page on mainnet
-yet: `--approver` is refused there unless `AGENT_PHONE_PAGE` names one.
+yet: `--approver` is refused there unless `AGENT_PHONE_PAGE` names one. Nucleus opens to new wallets in steps. Until it opens, it refuses a new address with "this LSP is not open to new wallets yet" before any CKB leaves the address; https://status.cellula.id says when it opens.
 
 The flags are the one way to set it that reads the same in PowerShell, cmd and bash, which share
 no `NAME=value command` (`config.ts` FLAGS). Each stands for an environment variable, which works
