@@ -1,6 +1,6 @@
 {
   "name": "pay-with-fiber",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Take Fiber payments on a server: invoices for orders, a promise when paid, signed webhooks, a small HTTP API",
