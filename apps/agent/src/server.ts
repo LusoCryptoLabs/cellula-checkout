@@ -13,7 +13,8 @@
 // AGENT_PER_PAYMENT_CKB, AGENT_TOTAL_CKB...; and AGENT_KEY_FILE, AGENT_API_KEY_FILE, HOST and
 // AGENT_FETCH_PRIVATE only there. The flags are the one way that reads the same in every shell.
 //
-// The approvals page's key is made fresh at each start and printed here only, in the sign-in link.
+// The approvals page's key is made fresh at each start and written only to links.txt in its folder,
+// with the sign-in link; the output says where, never the key.
 //
 // It starts itself again when a channel is renewed (the session exits 75 for that), so it needs no
 // service manager; `cellula-agent run` is one run alone.
@@ -32,6 +33,7 @@ import { Phone } from '../../../packages/merchant/src/agent-phone.ts'
 import { phoneToken } from '../../../packages/merchant/src/phone-sign.ts'
 import { defaultDir, homePath, readArgs, readConfig, readLocal, readNetwork } from './config.ts'
 import { keepPrivate } from './private-dir.ts'
+import { keepLinks } from './links.ts'
 
 // Set by the build from apps/agent/package.json (scripts/build.mjs).
 declare const __AGENT_VERSION__: string
@@ -60,7 +62,7 @@ const HELP = `cellula-agent ${VERSION}: an AI agent's own Fiber balance on CKB, 
 The same in any shell. Each is also an environment variable: AGENT_NETWORK, AGENT_RETURN_TO,
 AGENT_PER_PAYMENT_CKB, AGENT_TOTAL_CKB, AGENT_DAY_CKB, AGENT_APPROVE_ABOVE_CKB, AGENT_ALLOW,
 AGENT_OPEN_CKB, AGENT_DIR, PORT.
-Its API is on http://127.0.0.1:8280 for cellula-mcp; your approvals page's link is printed when it starts.
+Its API is on http://127.0.0.1:8280 for cellula-mcp; your approvals page's link is in links.txt in --dir when it starts.
 
 On mainnet it pays through Nucleus, our LSP, and only sellers that are its tenants for now. Its first
 channel needs about 1,420 CKB: the opening fee of about US$1 (about 1,235 CKB), the 100 CKB reserve,
@@ -211,7 +213,7 @@ if (sub === 'status' || sub === 'take-out') {
 }
 
 // Made once for the supervisor and its runs, so a run started again for a new channel keeps the
-// browser signed in. Never written to a file.
+// browser signed in. Written only to links.txt, in the agent's folder (links.ts).
 process.env.AGENT_APPROVAL_KEY ||= randomBytes(24).toString('hex')
 
 if (sub !== 'run') {
@@ -283,12 +285,12 @@ log(`agent API on ${base}, ${cfg.network}; its address ${started.address}; money
 log(`caps: ${cfg.perPaymentCkb} CKB a payment, ${cfg.totalCkb} CKB in all, ${cfg.dayCkb ? `${cfg.dayCkb} CKB in any 24 hours` : 'no 24-hour cap (--day)'}`)
 log(cfg.approveAboveCkb ? `a payment above ${cfg.approveAboveCkb} CKB waits for your approval` : 'no payment waits for your approval (--approve-above)')
 log(cfg.allow ? `pays only: ${cfg.allow.join(', ')}` : 'pays any seller (--allow names the ones it may pay)')
-log(`your approvals page (keep this link to yourself, it is the page's key): ${base}/approvals/sign-in?key=${cfg.approvalKey}`)
-if (phoneKeys && cfg.approver && cfg.phonePage) {
-  const phone = new Phone({ agent: started.agent, relay: cfg.relay, page: cfg.phonePage, token: phoneKeys.token, secret: phoneKeys.secret, address: started.address, approver: cfg.approver, returnTo: cfg.returnTo, client: started.wallet.client, file: phoneFile, log })
-  phone.start()
-  log(`your phone page (keep it on your phone; it shows the agent, and only your wallet ${cfg.approver.slice(0, 12)}...${cfg.approver.slice(-6)} can act there): ${phone.url()}`)
-} else log(cfg.network === 'mainnet' ? 'no phone page: phone approvals on mainnet come later' : 'no phone page (--approver names your wallet for one)')
+const phone = phoneKeys && cfg.approver && cfg.phonePage ? new Phone({ agent: started.agent, relay: cfg.relay, page: cfg.phonePage, token: phoneKeys.token, secret: phoneKeys.secret, address: started.address, approver: cfg.approver, returnTo: cfg.returnTo, client: started.wallet.client, file: phoneFile, log }) : null
+phone?.start()
+// The links carry keys: in a file of the person's, never in the output (links.ts).
+keepLinks({ dir: cfg.dir, base, approvalKey: cfg.approvalKey, phoneUrl: phone?.url(), log })
+if (phone && cfg.approver) log(`the phone page shows the agent, and only your wallet ${cfg.approver.slice(0, 12)}...${cfg.approver.slice(-6)} can act there`)
+else log(cfg.network === 'mainnet' ? 'no phone page: phone approvals on mainnet come later' : 'no phone page (--approver names your wallet for one)')
 if (cfg.fetchPrivate) log('AGENT_FETCH_PRIVATE=1: fetch reaches this machine and its network too, for testing a seller here')
 
 // Taken out already: a new channel once its address holds enough for one (openAgent starts over for

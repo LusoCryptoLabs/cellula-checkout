@@ -31,7 +31,8 @@ cmd, bash or zsh.
    npx cellula-agent --return-to ckt1...your-address --per-payment 1 --total 10 --day 2 --approve-above 0.5
    ```
 
-   It opens its channel (about a minute), then prints a link to your approvals page. Add
+   It opens its channel (about a minute), then writes the link to your approvals page in
+   `.cellula-agent/links.txt` and says so. Add
    `--approver ckt1...your-cellula-wallet` to approve from your phone too (see below).
 
 4. In another terminal, connect Claude Code to it:
@@ -132,13 +133,15 @@ computer only.
 The limits count what sellers ask. Fiber's routing fee comes on top: 0.3% of each payment at
 most, on either network.
 
-Start it in your own terminal, not through your AI agent: the link to your approvals page is
-printed there. And an AI agent that can read files or run commands on your computer can read
-`.cellula-agent`, which holds its key: give it the cellula tools, not those.
+Start it in your own terminal, not through your AI agent. An AI agent that can read files or run
+commands on your computer can read `.cellula-agent`, which holds its key: give it the cellula
+tools, not those.
 
 ## Your approvals page
 
-Open the link it prints when it starts (the key in it is made fresh each time). There you see a
+Open the link in `.cellula-agent/links.txt` (the key in it is made fresh at each start, and the
+last one stops working). It is written there, readable by you alone, and never printed, so a log
+of the agent's output holds no key. There you see a
 payment waiting for you, with the seller, what is bought and the amount, and approve or refuse it.
 "Stop every payment" stops them all until you let it pay again, a restart included. "Take it all
 out" sends its balance to your address, once you tick the box. It also shows what was paid and what
@@ -146,7 +149,8 @@ was refused lately. Your agent cannot open this page: its key does not work ther
 
 ## On your phone
 
-Started with `--approver`, it also prints a link to `testnet.cellula.id/agent#phone=...`. Keep it
+Started with `--approver`, it also writes a link to `testnet.cellula.id/agent#phone=...` in
+`links.txt`. Keep it
 on your phone. It shows the agent's balance and what waits, with the same buttons: Approve,
 Refuse, Stop every payment, Let it pay again, and Take it all out. Each opens your Cellula wallet,
 which shows the words you sign (the amount, the seller, what for) and signs them with your passkey.

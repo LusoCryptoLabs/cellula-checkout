@@ -1,6 +1,6 @@
 // The person's page on the agent: payments waiting for their approval, a switch that stops every
 // payment, taking the balance out, and what was paid and refused lately. It is not for the agent's
-// caller: it takes its own key (printed in the agent's terminal when it starts), never the API's, so
+// caller: it takes its own key (written to links.txt in the agent's folder when it starts), never the API's, so
 // a model holding the API key cannot approve anything. Opened once with that key, the browser keeps a
 // cookie for this page only.
 //
@@ -51,7 +51,7 @@ export function approvalsRoute(a: Agent, key: string | undefined, req: http.Inco
 
   if (url.pathname === '/approvals/sign-in' && req.method === 'GET') {
     const given = url.searchParams.get('key') ?? ''
-    if (!given || !same(given, key)) return done(401, shell('Wrong key', '<p>Open the link the agent printed when it started.</p>'))
+    if (!given || !same(given, key)) return done(401, shell('Wrong key', '<p>Open the link in links.txt, in the folder of the agent: it is made again at each start.</p>'))
     return done(303, '', { location: '/approvals', 'set-cookie': `${COOKIE}=${digest(key).toString('hex')}; HttpOnly; SameSite=Strict; Path=/approvals` })
   }
 
@@ -59,7 +59,7 @@ export function approvalsRoute(a: Agent, key: string | undefined, req: http.Inco
     .split(';')
     .map((c) => c.trim().split('='))
     .find(([k]) => k === COOKIE)?.[1]
-  if (!cookie || !same(cookie, digest(key).toString('hex'))) return done(401, shell('Sign in first', '<p>Open the link the agent printed when it started: it lets this browser in.</p>'))
+  if (!cookie || !same(cookie, digest(key).toString('hex'))) return done(401, shell('Sign in first', '<p>Open the link in links.txt, in the folder of the agent: it lets this browser in.</p>'))
 
   if (url.pathname === '/approvals' && req.method === 'GET') return done(200, render(a))
 
