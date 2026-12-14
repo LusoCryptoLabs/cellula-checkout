@@ -64,10 +64,27 @@ function toCccTransaction(tx: FiberTransaction): ccc.Transaction {
  * is written before it signs, which leaves the transaction hash as it was.
  */
 export type FundingLockInfo = { lock: ccc.ScriptLike; cellDeps: ccc.CellDepLike[]; witnessLockLen: number }
+/**
+ * A cell of the wallet's lock the funding spends first and gives back with `data` (fnn's
+ * funding_lock_returned_cells): the state a lock keeps in a cell of its own, which some spends
+ * must carry. Not money the wallet puts in.
+ */
+export type FiberReturnedCell = { out_point: { tx_hash: Hex; index: Hex }; since: Hex; data: Hex }
 export interface FundsWithOwnLock {
   fundingLockInfo(): Promise<FundingLockInfo>
+  /** The cells to give back in a funding of `amount` shannons from the wallet, to which the LSP adds
+   * `lspShare`: what the wallet's lock needs to sign it its lighter way, or none. */
+  fundingReturnedCells?(o: { amount: bigint; lspShare: bigint }): Promise<FiberReturnedCell[]>
 }
 const ownLock = (s: ccc.Signer) => (typeof (s as Partial<FundsWithOwnLock>).fundingLockInfo === 'function' ? (s as unknown as FundsWithOwnLock) : null)
+
+/** The cells `signer` gives back in a funding of `amount` shannons the LSP adds `lspShare` to; none for
+ * a wallet without such cells, or when the LSP's share is not known. */
+export async function fundingReturnedCells(signer: ccc.Signer, amount: bigint, lspShare: bigint | null): Promise<FiberReturnedCell[]> {
+  const own = ownLock(signer)
+  if (!own?.fundingReturnedCells || lspShare === null) return []
+  return own.fundingReturnedCells({ amount, lspShare })
+}
 
 /** The 65-byte secp256k1 signature Fiber prices the funding witness for. */
 const PRICED_LOCK_LEN = 65
@@ -120,6 +137,16 @@ export const FUNDING_FEE_RATE_MOST = 100_000n
  * size still reaches it. 6000 shannons per KB let a JoyID funding of 1,231 bytes through at the
  * least rate (cellula-fiber PROOFS.md). */
 const WIDE_WITNESS_TIMES = 6n
+/** The fewest bytes a funding Fiber prices holds: one coin of the wallet and one of the LSP, three
+ * outputs, the lock's deps. A witness so wide that six times is not enough asks (this + its width) /
+ * this times the rate, rounded up. */
+const FUNDING_PRICED_LEAST = 600n
+
+/** How many times the pool's rate a funding asks for a wallet whose witness lock field is `len` bytes. */
+function wideTimes(len: number): bigint {
+  const times = (FUNDING_PRICED_LEAST + BigInt(len) + FUNDING_PRICED_LEAST - 1n) / FUNDING_PRICED_LEAST
+  return times > WIDE_WITNESS_TIMES ? times : WIDE_WITNESS_TIMES
+}
 
 type Requestor = { request(method: string, params: unknown[]): Promise<unknown> }
 
@@ -207,13 +234,15 @@ export async function closeFeeRateBy(call: (method: string, params: unknown[]) =
 
 /**
  * The funding fee rate to ask for (hex, shannons per KB): what the pool asks now (poolFeeRate),
- * times WIDE_WITNESS_TIMES for a wallet whose witness Fiber prices too small, and at most
+ * times WIDE_WITNESS_TIMES for a wallet whose witness Fiber prices too small, more for one wider
+ * still (wideTimes), and at most
  * FUNDING_FEE_RATE_MOST, so a spike cannot burn a wallet and the LSP does not refuse it.
  */
 export async function fundingFeeRate(signer: ccc.Signer): Promise<string> {
   const own = ownLock(signer)
-  const wide = own ? (await own.fundingLockInfo()).witnessLockLen > PRICED_LOCK_LEN : signer.signType === ccc.SignerSignType.JoyId
-  const rate = (await poolFeeRate(signer.client)) * (wide ? WIDE_WITNESS_TIMES : 1n)
+  const len = own ? (await own.fundingLockInfo()).witnessLockLen : null
+  const times = len !== null ? (len > PRICED_LOCK_LEN ? wideTimes(len) : 1n) : signer.signType === ccc.SignerSignType.JoyId ? WIDE_WITNESS_TIMES : 1n
+  const rate = (await poolFeeRate(signer.client)) * times
   return ccc.numToHex(rate < FUNDING_FEE_RATE_MOST ? rate : FUNDING_FEE_RATE_MOST)
 }
 
@@ -228,7 +257,7 @@ function fundable(type: ccc.Script | undefined, data: ccc.Hex, token?: ccc.Scrip
  * witnesses, so if it moved, the wallet rebuilt something and the LSP would refuse it. A channel
  * of `token` is funded with cells of that token too; how many go in the signer checked already
  * (lsp-signer `FundingWallet`). */
-export async function signFunding(unsigned: FiberTransaction, signer: ccc.Signer, tokenLike?: ccc.ScriptLike): Promise<FiberTransaction> {
+export async function signFunding(unsigned: FiberTransaction, signer: ccc.Signer, tokenLike?: ccc.ScriptLike, returned: FiberReturnedCell[] = []): Promise<FiberTransaction> {
   const support = await fundingSupport(signer)
   if (!support.ok) throw new Error(support.reason)
   const token = tokenLike ? ccc.Script.from(tokenLike) : undefined
@@ -238,7 +267,29 @@ export async function signFunding(unsigned: FiberTransaction, signer: ccc.Signer
   // token, a name, a smart account's settings) is never signed away with it, but for the token of
   // a token channel.
   const { lock } = await fundingLock(signer)
-  for (const input of tx.inputs) {
+  // The cells it gives back (returned): each spent once with the since asked and given back once,
+  // with its lock, type and capacity and the data asked, as the channel's signer checked too.
+  const givenBack = new Set<number>()
+  const spentBack = new Set<number>()
+  for (const r of returned) {
+    const at = tx.inputs.findIndex((i) => i.previousOutput.eq({ txHash: r.out_point.tx_hash, index: r.out_point.index }))
+    if (at < 0 || spentBack.has(at) || tx.inputs[at]!.since !== ccc.numFrom(r.since)) throw new Error('the funding does not spend the cell it should give back as asked, so it is not signed')
+    const cell = await signer.client.getCell(tx.inputs[at]!.previousOutput)
+    if (!cell || !cell.cellOutput.lock.eq(lock)) throw new Error('a cell the funding gives back is not this wallet’s, so it is not signed')
+    const back = tx.outputs.findIndex(
+      (o, i) =>
+        !givenBack.has(i) &&
+        o.lock.eq(cell.cellOutput.lock) &&
+        (o.type ? !!cell.cellOutput.type && o.type.eq(cell.cellOutput.type) : !cell.cellOutput.type) &&
+        o.capacity === cell.cellOutput.capacity &&
+        ccc.hexFrom(tx.outputsData[i] ?? '0x') === ccc.hexFrom(r.data),
+    )
+    if (back < 0) throw new Error('the funding does not give back a cell of this wallet as asked, so it is not signed')
+    spentBack.add(at)
+    givenBack.add(back)
+  }
+  for (const [i, input] of tx.inputs.entries()) {
+    if (spentBack.has(i)) continue
     const cell = await signer.client.getCell(input.previousOutput)
     if (!cell) throw new Error('a cell the funding spends is not on chain')
     if (cell.cellOutput.lock.eq(lock) && !fundable(cell.cellOutput.type, cell.outputData, token))
@@ -248,6 +299,7 @@ export async function signFunding(unsigned: FiberTransaction, signer: ccc.Signer
   // type, or holding data, is frozen or held to ransom by whoever controls that type, and no
   // wallet balance counts it.
   for (const [i, output] of tx.outputs.entries()) {
+    if (givenBack.has(i)) continue
     if (output.lock.eq(lock) && !fundable(output.type, tx.outputsData[i] ?? '0x', token))
       throw new Error('the funding returns change to this wallet that is not plain CKB, so it is not signed')
   }

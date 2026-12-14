@@ -14,7 +14,7 @@
 import { ccc } from '@ckb-ccc/core'
 import type { LspSigner } from './signer/cellula_lsp_signer.js'
 import type { Host, Store } from './host.ts'
-import { ckb, closeFeeRateBy, CLOSE_FEE_RATE_MOST, fiberTxHash, fundingFeeRate, fundingLock, giveUpFunding, signClaim, signFunding, toFiberScript, type FiberScript, type FiberTransaction } from './funding.ts'
+import { ckb, closeFeeRateBy, CLOSE_FEE_RATE_MOST, fiberTxHash, fundingFeeRate, fundingLock, fundingReturnedCells, giveUpFunding, signClaim, signFunding, toFiberScript, type FiberScript, type FiberTransaction } from './funding.ts'
 import { closeNoLongerNeedsPage, comingIn, fundingGivenUp, fundingPut, fundingShort, fundingStranded, inFlight, neverFunded, openingFailure, pageNoLongerNeeded, paidOut, removalConfirmed, turnWait, waitSettled, walletCapOpen, walletKey, type CellPoint } from './opening.ts'
 import { feeCap, feeInvoiceMost, FEE_MOST, openingFeeMost, type OpeningFeeCap } from './fees.ts'
 import { invoiceTerms } from './terms.ts'
@@ -637,6 +637,7 @@ const onItsWay = (c: RawChannel | undefined): c is RawChannel =>
 const hex = (n: bigint) => `0x${n.toString(16)}`
 const scriptHash = (s: FiberScript) => ccc.Script.from({ codeHash: s.code_hash, hashType: s.hash_type as ccc.HashTypeLike, args: s.args }).hash()
 const ROOM_UNKNOWN = 'The Fiber service cannot open a balance right now, so nothing was spent. Try again later.'
+const OPENING_AGAIN = 'Your last top-up did not start, so nothing left your wallet. The page starts again: top up once more.'
 const NO_ROOM = 'The LSP has no room for a new channel right now, so nothing was asked of your wallet. Try again later.'
 // A wallet may have at most a few channels open at the LSP at once (the gateway's WALLET_CAP, 2: a
 // phone and a computer). Said before the room: it is this wallet's own reason.
@@ -708,9 +709,16 @@ export type WalletCap = { code: 'wallet_cap' | 'wallet_cap_unknown'; open: numbe
 export type LspTerms = {
   canOpen: boolean
   openingFee: bigint
+  /** What the LSP puts in a CKB channel it opens with a wallet, in shannons (the gateway's `side`),
+   * null when not said. */
+  side?: bigint | null
   /** The opening fee is this wallet's yearly renewal (the gateway's `opening_fee_kind`): its period
    * ran out with no channel open, so its next opening pays the renewal in place of the fee. */
   renewal?: boolean
+  /** The LSP's own lock, when its gateway takes the opening fee in the funding itself
+   * (`opening_fee_lock`): the wallet then pays the fee as an output of the funding to this lock,
+   * beside the channel, and never later from the channel. */
+  feeLock?: FiberScript
   room: bigint | null
   rent: RentTerms | null
   walletCap: WalletCap | null
@@ -730,8 +738,19 @@ export type TokenTerms = { name: string; script: FiberScript; decimals: number; 
  * script, read as one with no name and 8 decimals. */
 export type TokenKept = { script: FiberScript; name: string; decimals: number; cellDep?: unknown; linkMost?: number }
 
+/** What the LSP keeps aside in each CKB channel on top of the room it says (the gateway's LSP_RESERVE). */
+const LSP_RESERVE_SHANNONS = 100n * 100_000_000n
+
 /** The whole units a pay link in a token offers when the gateway does not say (its TOKEN_LINK_MOST). */
 const LINK_MOST = 25
+
+/** A script as the gateway writes one, or undefined when it is not one. */
+function scriptSaid(v: unknown): FiberScript | undefined {
+  const s = v as Partial<FiberScript> | null | undefined
+  const hex = (x: unknown) => typeof x === 'string' && /^0x([0-9a-fA-F]{2})*$/.test(x)
+  if (!s || typeof s !== 'object' || !hex(s.code_hash) || s.code_hash!.length !== 66 || !hex(s.args) || !['type', 'data', 'data1', 'data2'].includes(s.hash_type as string)) return undefined
+  return { code_hash: s.code_hash!, hash_type: s.hash_type!, args: s.args! }
+}
 
 const big = (v: unknown): bigint | null => (v == null || v === '' ? null : BigInt(v as string | number))
 
@@ -788,7 +807,8 @@ export async function lspTerms(gateway: string, wallet?: string, sleep = (ms: nu
       linkMost: typeof t.link_most === 'number' && t.link_most > 0 ? t.link_most : LINK_MOST,
     }))
     const openingFee = BigInt(c.opening_fee ?? 0)
-    return { canOpen: c.can_open !== false, openingFee, ...(openingFee > 0n && c.opening_fee_kind === 'renewal' ? { renewal: true } : {}), room: c.room == null ? null : BigInt(c.room), rent, walletCap, spendMax, tokens }
+    const feeLock = scriptSaid(c.opening_fee_lock)
+    return { canOpen: c.can_open !== false, openingFee, ...(openingFee > 0n && c.opening_fee_kind === 'renewal' ? { renewal: true } : {}), ...(feeLock ? { feeLock } : {}), room: c.room == null ? null : BigInt(c.room), ...(c.side == null ? {} : { side: BigInt(c.side) }), rent, walletCap, spendMax, tokens }
   } catch {
     return { canOpen: true, openingFee: 0n, room: null, rent: null, walletCap: null, spendMax: null, tokens: [] }
   }
@@ -1358,7 +1378,21 @@ export class FiberSession {
       throw e
     }
     this.signer = await this.wasm.LspSigner.create(this.signerHost, state)
-    const status = JSON.parse(await this.signer.register(this.config.lspPubkey))
+    let status = JSON.parse(await this.signer.register(this.config.lspPubkey))
+    // An opening asked here that never got its channel: the signer keeps its request and refuses
+    // any other for the same key ("cannot replace opening intent for the same signer"), so every
+    // later top-up failed before the LSP heard it (testnet, 2026-12-14). The wallet signed nothing for it (it signs only a funding the signer
+    // bound first), so this registration is set aside and a new one starts here.
+    if (state !== undefined && (await this.unboundOpening(status))) {
+      this.tenantId = status.tenant_id
+      this.log('An opening asked here before never got its channel, and nothing was signed for it: a new one starts.')
+      await this.setAside(this.tenantId.slice(0, 8))
+      await this.setBackupVersion(0)
+      await this.store.remove(RETIRE)
+      await this.store.remove(BROUGHT)
+      this.signer = await this.wasm.LspSigner.create(this.signerHost, undefined)
+      status = JSON.parse(await this.signer.register(this.config.lspPubkey))
+    }
     this.tenantId = status.tenant_id
     this.token = status.tenant_token
     await this.renewToken(false)
@@ -1592,7 +1626,9 @@ export class FiberSession {
    * STUCK_AFTER_MS of that the channel is stuck (state.stuck); a round that signs, or refuses
    * nothing, ends it. */
   private refusing(refused: boolean) {
-    if (!refused) {
+    // A channel given up has nothing to sign: the signer still asks the LSP about it, which answers
+    // "not found", and that read as stuck kept Take out off and Home unread (testnet, 2026-12-14).
+    if (!refused || this.state.unfunded) {
       this.refusingSince = 0
       if (this.state.stuck) this.set({ stuck: null })
       return
@@ -2065,12 +2101,12 @@ export class FiberSession {
    * a funding that confirmed after all would find its signer still here. */
   private async fundingGivenUp(kept: ChannelInfo, fresh = false): Promise<boolean> {
     const funding = kept.funding ?? (kept.outpoint && /^0x[0-9a-fA-F]{72}$/.test(kept.outpoint) ? kept.outpoint.slice(0, 66) : undefined)
-    if (!funding || !kept.inputs?.length) return false
+    if (!funding) return false
     const at = Date.now()
     if (!fresh && at - this.dropAsked < 60_000) return this.dropSaid
     this.dropAsked = at
     const call = async (method: string, params: unknown[]) => JSON.parse(await this.ckbCall(method, JSON.stringify(params))).result
-    const clean = await fundingGivenUp(funding, kept.inputs, call)
+    const clean = await fundingGivenUp(funding, kept.inputs ?? [], call)
     if (clean !== true) {
       if (clean === false) {
         this.dropSeen = null
@@ -2187,6 +2223,16 @@ export class FiberSession {
     if (this.bringing) throw new Error(ASIDE_BACK)
     if (this.state.phase !== 'running') throw new Error(this.state.status || 'the signer is not running')
     if (this.channelId && !this.state.channel?.closed) throw new Error('this browser already has a channel')
+    // An opening tried in this page that never got its channel (refused, or its answer lost): the
+    // signer refuses another for the same key, so this page starts again, and the start sets that
+    // registration aside (init). The wallet signed nothing for it.
+    if (!this.channelId && (await this.unboundOpening({ bound_channel_ids: [] }))) {
+      this.log('An opening tried here never got its channel: starting again for a new one.')
+      this.running = false
+      this.bye()
+      this.host.restart()
+      throw new Error(OPENING_AGAIN)
+    }
     // A channel set aside here that is still open is the channel to use: never a second beside it
     // (it comes back by itself, backAside).
     await this.asideFirst
@@ -2216,13 +2262,27 @@ export class FiberSession {
       const { lock, cellDeps } = await fundingLock(wallet)
       // The change must come back as a cell of its own, or the LSP cannot build the funding and holds
       // the coins until it drops the opening (opening.ts, fundingShort). Unread, the LSP decides.
-      const put = fundingPut(spend, terms.openingFee, this.config.reserveCkb)
+      // An LSP whose gateway takes the fee in the funding (feeLock): the fee is an output of the
+      // funding to the LSP's own lock, beside the channel, so the channel holds only what it spends
+      // and the reserve, and no channel opens without its fee. The signer checks that output is the
+      // one asked here and counts it in what leaves the wallet.
+      const feeOut = !token && terms.openingFee > 0n && terms.feeLock ? { lock: terms.feeLock, capacity: hex(terms.openingFee) } : null
+      const put = feeOut ? fundingPut(spend, 0n, this.config.reserveCkb) : fundingPut(spend, terms.openingFee, this.config.reserveCkb)
+      const leaves = put * 100_000_000n + (feeOut ? terms.openingFee : 0n)
       const keep = ccc.CellOutput.from({ capacity: 0n, lock }).occupiedSize
       const free = await wallet.client.getBalance([lock]).catch(() => null)
       // A token channel's CKB is what fnn reserves for its cell, which the LSP's builder takes from
       // the wallet: short, it says so before anything is signed.
-      if (!token && free !== null && fundingShort(free, put * 100_000_000n, keep) > 0n) throw new Error(NO_CHANGE(ckb(free), put, keep))
+      if (!token && free !== null && fundingShort(free, leaves, keep) > 0n) throw new Error(NO_CHANGE(ckb(free), (leaves + 99_999_999n) / 100_000_000n, keep))
       const feeRate = await fundingFeeRate(wallet)
+      // Cells of the wallet's lock to give back in the funding, for a lock that needs them to sign:
+      // the wallet says, for what the funding will hold, the LSP's share too.
+      // The LSP's share: the gateway's `side`, or its `room` and the 100 CKB reserve it adds (gateway
+      // LSP_RESERVE), as a gateway before `side` says it.
+      const lspShare = terms.side ?? (terms.room !== null ? terms.room + LSP_RESERVE_SHANNONS : null)
+      // A funding that pays the fee has an output of another lock than the channel's: it gives no
+      // cells back, and a lock that needs them signs it its other way.
+      const returned = token || feeOut ? [] : await fundingReturnedCells(wallet, put * 100_000_000n, lspShare)
       const params = {
         pubkey: this.config.lspPubkey,
         public: false,
@@ -2234,6 +2294,8 @@ export class FiberSession {
         shutdown_script: toFiberScript(lock),
         funding_lock_script: toFiberScript(lock),
         funding_lock_script_cell_deps: cellDeps,
+        ...(returned.length ? { funding_lock_returned_cells: returned } : {}),
+        ...(feeOut ? { funding_fee_output: feeOut } : {}),
         external_channel_signer: material,
         // What the pool asks now, more for a witness larger than the one Fiber prices for: left
         // out, the LSP builds at the least rate, and in a full pool the funding waits for hours.
@@ -2291,22 +2353,28 @@ export class FiberSession {
       const ckb_reserve = token ? undefined : setAside
       await this.store.set(CHANNEL_INFO, JSON.stringify({ channel_id: this.channelId, remote_shutdown_script: opened!.opening_context?.remote_shutdown_script, ...(reserve ? { reserve } : {}), ...(ckb_reserve ? { ckb_reserve } : {}) }))
       this.say('The LSP built the channel and the signer checked it. Sign it in your wallet.')
+      // An LSP that does not put the cells in (one before funding_lock_returned_cells) builds the
+      // funding without them: it is signed as one without, the wallet's other way.
+      const inFunding = returned.filter((r) => opened!.unsigned_funding_tx.inputs.some((i) => i.previous_output.tx_hash === r.out_point.tx_hash && BigInt(i.previous_output.index) === BigInt(r.out_point.index)))
+      const givesBack = inFunding.length === returned.length ? returned : []
+      // What the funding spends, kept before the wallet signs: a page closed between the signature and
+      // the send left a channel the LSP then dropped, and with nothing kept the page could not tell it
+      // was given up, so it waited for it for good (testnet, 2026-12-14). Its signatures leave its
+      // hash as it was, so it is the funding's hash already (fundingNeverLands, fundingGivenUp).
+      const unsigned = opened!.unsigned_funding_tx
+      const info = await this.read<ChannelInfo>(CHANNEL_INFO, {})
+      await this.store.set(CHANNEL_INFO, JSON.stringify({ ...info, funding: fiberTxHash(unsigned), inputs: unsigned.inputs.map((i) => i.previous_output) }))
       let signed: Awaited<ReturnType<typeof signFunding>> | undefined
       for (let failed: string | undefined; !signed; ) {
         await opts.beforeSign?.(failed)
         try {
-          signed = await signFunding(opened!.unsigned_funding_tx, wallet, token?.script)
+          signed = await signFunding(opened!.unsigned_funding_tx, wallet, token?.script, givesBack)
         } catch (e) {
           this.log(`The wallet did not sign the channel: ${message(e)}`)
           if (!opts.beforeSign) throw e
           failed = message(e)
         }
       }
-      // What the signed funding spends, kept, so a funding that never reaches the chain is told
-      // (fundingNeverLands); its signatures leave its hash as it was.
-      const unsigned = opened!.unsigned_funding_tx
-      const info = await this.read<ChannelInfo>(CHANNEL_INFO, {})
-      await this.store.set(CHANNEL_INFO, JSON.stringify({ ...info, funding: fiberTxHash(unsigned), inputs: unsigned.inputs.map((i) => i.previous_output) }))
       if (this.host.keeper?.afterSign && !this.backupKey) {
         await keepIt()
         await this.backUp((await this.store.get(STATE, SEALED)) ?? '').catch((e) => this.log(`The first backup was not kept: ${message(e)}`))
@@ -2316,8 +2384,10 @@ export class FiberSession {
         () => this.wakeUp?.(),
       )
       // The gateway now asks the fee once; hello says it again on the next start.
-      const fee = token ? tokenFee : terms.openingFee
-      await this.store.set(FEE_AGREED, JSON.stringify({ channel: this.channelId, fee: fee.toString() }))
+      // A fee paid in the funding is owed nothing more: none agreed for an invoice, so a fee invoice
+      // for this channel is refused (feeInvoiceAgreed).
+      const fee = token ? tokenFee : feeOut ? 0n : terms.openingFee
+      await this.store.set(FEE_AGREED, JSON.stringify({ channel: this.channelId, fee: fee.toString(), ...(feeOut ? { in_funding: terms.openingFee.toString() } : {}) }))
       if (fee > 0n) this.set({ feeDue: fee, feeRenewal: !token && !!terms.renewal })
       this.say('Signed and sent. The channel is ready in about a minute.')
       await this.protect()
@@ -2388,6 +2458,18 @@ export class FiberSession {
     this.running = false
     this.bye()
     this.host.restart()
+  }
+
+  /** Whether the signer keeps an opening request with no channel bound to it: asked, and never
+   * answered with a channel it checked (the SDK keeps the request before it is sent). */
+  private async unboundOpening(status: { bound_channel_ids?: unknown[] }): Promise<boolean> {
+    if (status.bound_channel_ids?.length) return false
+    try {
+      await this.signer!.openingRequest()
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** Whether a funding cell is live on chain; null when the chain cannot say. */

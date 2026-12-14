@@ -6,8 +6,17 @@ is `channel3.json`, and a state saved by an older line is not read (`packages/me
 
 - Sources: browser.ts, delay.ts, fees.ts, funding.ts, history.ts, host.ts, idb.ts, index.ts,
   keeper.ts, node.ts, opening.ts, recovery-file.ts, session.ts, stepup.ts, terms.ts, vault.ts.
-  Copied on 2026-11-28 from the session the wallet runs (cellula-fiber `d1a93b67`, private).
+  Copied on 2026-12-14 from the session the wallet runs (cellula-fiber `36645fc0`, private).
 - `signer/`: the channel signer, compiled (below), and `cellula_lsp_signer.d.ts`, its interface.
+
+## The opening fee in the funding
+
+When the LSP's gateway names its own lock in `/capacity` (`opening_fee_lock`) and the wallet owes an
+opening fee, the session asks for the fee as an output of the funding to that lock
+(`funding_fee_output`), beside the channel. The channel then holds only what the wallet puts in to
+spend and the reserve, and no fee invoice follows. The signer checks that output: the lock and the
+amount asked, no type, no data, and counts it in what leaves the wallet. A gateway that does not
+name the lock gets the opening as before, with the fee paid by invoice once the channel is ready.
 
 ## The channel signer
 
@@ -18,13 +27,13 @@ the kit runs as it is:
 
 | File | sha256 |
 | --- | --- |
-| `signer/cellula_lsp_signer_bg.wasm` | `3ac53d9d7cb506a555513c8f4a1eb4aacd2a61441a70ec8c9d48a22a0fe18261` |
-| `signer/cellula_lsp_signer.js` | `3e146c0d135704359d6ce143113f77ba050d13f34fce7b4cf93c654c73fc9c0d` |
+| `signer/cellula_lsp_signer_bg.wasm` | `fb3281baf9fa8b46fd25a0d72929dd92dc4ff2c0b302a187005b0e981293f898` |
+| `signer/cellula_lsp_signer.js` | `f962b349fd5bbe019bb9e62665ff571d40c028d9b2113505307e0c63b653c214` |
 
-It is the build the Cellula wallet runs on testnet since 2026-11-28. Built from:
+It is the build the Cellula wallet runs on testnet since 2026-12-14. Built from:
 
-- the signer's source at `d30a3778` (LusoCryptoLabs, private)
-- the Fiber crates at `7f3fc26c5939e24306992a9e248250af7931edb6`, a branch of Fiber's LSP line
+- the signer's source at `48b9e63d` (LusoCryptoLabs, private)
+- the Fiber crates at `f63c1a1f80cf9f2570159b804984badafde80b55`, a branch of Fiber's LSP line
   with our commits on top (LusoCryptoLabs, private)
 - rustc 1.96.0, target `wasm32-unknown-unknown`, wasm-bindgen 0.2.125 (`--target web`), clang
   18.1.3, on Ubuntu 24.04. Built twice from an empty target directory: the same bytes both times.
