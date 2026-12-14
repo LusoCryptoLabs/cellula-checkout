@@ -64,7 +64,7 @@ export async function fundingStranded(
 /** Whether a funding the wallet signed was given up clean: it is neither committed nor on its way
  * (pending, proposed), and every cell it spends is live, so nothing of it is on chain and nothing
  * the wallet put in has moved. `inputs`: the cells it spends as the wallet signed it, the LSP's
- * among them; with none kept, nothing is said. The funding is read again at the end, as for
+ * among them; with none kept, the funding is read alone. The funding is read again at the end, as for
  * fundingStranded. False when it is on its way or committed, or when a cell is not live: spent by
  * another transaction is fundingStranded's to say, spent by the funding itself is a channel that
  * opened, and not made yet is not known. Null when the chain cannot say. It says what the chain
@@ -78,7 +78,10 @@ export async function fundingGivenUp(
   call: (method: string, params: unknown[]) => Promise<any>,
 ): Promise<boolean | null> {
   try {
-    if (!inputs.length) return false
+    // With none kept (a page closed before the wallet signed, which kept them only after, until
+    // 2026-12-14), the funding alone says it: no node holds it, read twice. Nothing of it is on
+    // chain, so nothing of it left the wallet. Before, nothing was said and the page waited for
+    // good.
     const status = async (): Promise<string | undefined> => (await call('get_transaction', [funding]))?.tx_status?.status
     const first = await status()
     if (!first) return null
