@@ -69,8 +69,10 @@ ticked, checked on the server as well.
 
 ## Your approvals page
 
-When it starts, the agent prints a link to `http://127.0.0.1:8280/approvals/sign-in?key=...`. The
-key is made fresh at each start and printed only there; opening the link lets that browser in.
+When it starts, the agent writes a link to `http://127.0.0.1:8280/approvals/sign-in?key=...` in
+`links.txt` in `AGENT_DIR`, mode 600, and says where. The key is made fresh at each start, the last
+one refused, and never printed: a service's journal holds no key. Opening the link lets that
+browser in.
 
 - A payment above `AGENT_APPROVE_ABOVE_CKB` waits there, with the seller, what is bought and the
   amount. Approved, the next payment to that seller and payee, up to that amount, goes once, within
@@ -85,7 +87,7 @@ this machine's own names, and no other page can frame it. An approval does not l
 
 ## On the phone
 
-With `--approver`, the agent also prints `https://testnet.cellula.id/agent#phone=<token>.<mark>`. The
+With `--approver`, the agent also writes `https://testnet.cellula.id/agent#phone=<token>.<mark>` to `links.txt`. The
 page reads the agent through `apps/agent-relay` and shows the same buttons; each one has the
 person's Cellula wallet sign words, which the page posts to the relay. `agent-phone.ts` runs in the
 agent: every 3 s it posts what newly waits, reads the answers, and acts on one only if

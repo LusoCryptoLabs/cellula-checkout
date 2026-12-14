@@ -45,7 +45,7 @@ The person can also set, all optional and none changeable over the API (`agent.t
 - `AGENT_ALLOW`: the sellers (the host the agent fetched, never one its caller names) and payees
   (node keys) it may pay.
 - `AGENT_APPROVE_ABOVE_CKB`: a payment above it waits on the person's approvals page
-  (`agent-approvals.ts`), which takes its own key, printed only in the agent's terminal. An approval
+  (`agent-approvals.ts`), which takes its own key, written only to `links.txt` in `AGENT_DIR` (`links.ts`), never to the output. An approval
   lets one payment go: an invoice given as is by its payment hash, a seller's next invoice by
   seller, payee and an amount no larger. The page also stops every payment, kept across a restart.
 - `AGENT_APPROVER`: the person's wallet. The same approvals, the stop, going again and the take-out
@@ -128,6 +128,6 @@ invoice, more than `max_ckb`, or an invoice that asks more than the requirement 
   address.
 - Whoever can read `AGENT_DIR` has the balance, caps or not; an AI client with file or shell tools
   on the same account can. Give it the cellula tools only, and start the agent in your own
-  terminal, where the approvals link is printed.
+  terminal.
 - `/v1/fetch` refuses NAT64 addresses (`64:ff9b::/96`) with the rest, so on an IPv6-only network
   that reaches IPv4 through NAT64 a seller on IPv4 cannot be fetched.

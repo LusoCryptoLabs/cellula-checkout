@@ -32,7 +32,7 @@ export type AgentConfig = {
   allow: string[] | null
   /** A payment above this waits for the person's approval; null: none waits. */
   approveAboveCkb: string | null
-  /** The approvals page's key, made fresh by the agent at each start and printed only there. */
+  /** The approvals page's key, made fresh by the agent at each start and kept only in links.txt (links.ts). */
   approvalKey: string
   gateway: string | undefined
   /** The person's wallet address, whose signatures approve and command from the phone; null: no phone. */
