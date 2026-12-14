@@ -13,8 +13,11 @@ node dist/agent.mjs key
 `key` makes the agent's testnet key and the API key in `~/.cellula-agent` (never over one already
 there) and prints the address. Fund it: the first channel needs what it opens with, the 100 CKB
 reserve, the LSP's opening fee if it asks one, and 61 for the change, plus the fee. The fee is set by
-each LSP; the testnet LSP asks about US$1 today (about 1,235 test CKB), and the agent opens no channel
-if the fee is above US$3. 1,500 CKB covers a 20 CKB channel with room to spare.
+each LSP; the testnet LSP asks about US$1 (802 test CKB on 2026-12-14), and the agent opens no channel
+if the fee is above US$3. 1,100 CKB covers a 20 CKB channel. When the LSP's gateway names its lock
+(`opening_fee_lock`, testnet LSP3 since 2026-12-14), the fee is an output of the funding to that lock
+and the channel holds only what it opens with and the reserve; otherwise the fee goes in the channel
+and is paid from it once the channel is ready.
 
 ```sh
 node dist/agent.mjs --return-to ckt1... --open 20 --per-payment 1 --total 10
@@ -23,8 +26,8 @@ node dist/agent.mjs --return-to ckt1... --open 20 --per-payment 1 --total 10
 On mainnet, `--network mainnet` (`AGENT_NETWORK=mainnet`) on `key` and on the run. The
 agent then uses Nucleus (`https://lsp.cellula.id/lsp`), a `ckb1` return address, mainnet CKB nodes
 and the relay at https://agent-relay-mainnet.lusocryptolabs.com. Nucleus's opening fee is about
-US$1 (about 1,235 CKB on 2026-12-02), so the first channel of 20 CKB needs about 1,420 CKB with the
-100 CKB reserve and the change. The fee's cap is US$3 at the CKB price read from
+US$1 (802 CKB on 2026-12-14), so the first channel of 20 CKB needs about 1,000 CKB with the
+100 CKB reserve and the change. Nucleus takes the fee from the channel, as before. The fee's cap is US$3 at the CKB price read from
 `https://cellula.id/api/price` (never from the LSP's gateway), 2,000 CKB when no price can be read,
 and never more than 10,000 CKB (`networks.ts` nucleusMainnet). The routing fee is 0.3% at most. On
 mainnet it pays only sellers that are tenants of Nucleus for now. There is no phone page on mainnet

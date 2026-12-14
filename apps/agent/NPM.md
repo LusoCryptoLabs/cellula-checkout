@@ -20,10 +20,11 @@ cmd, bash or zsh.
    npx cellula-agent key
    ```
 
-2. Fund that address with testnet CKB from the [faucet](https://faucet.nervos.org). 1,500 CKB
+2. Fund that address with testnet CKB from the [faucet](https://faucet.nervos.org). 1,100 CKB
    covers its first channel of 20 CKB, with the LSP's opening fee (it opens no channel if the LSP asks
-   more than US$3), and the change it needs. The fee is set by each LSP; the testnet LSP asks about
-   US$1 today, about 1,235 test CKB.
+   more than US$3), and the change it needs. The fee is set by each LSP; the testnet LSP asked about
+   US$1 on 2026-12-14, 802 test CKB. It takes the fee inside the transaction that opens the channel,
+   so the channel holds only what it spends and the 100 CKB reserve.
 
 3. Start it, with your own testnet address and your limits, and leave it running:
 
@@ -38,7 +39,7 @@ cmd, bash or zsh.
 4. In another terminal, connect Claude Code to it:
 
    ```sh
-   claude mcp add cellula npx cellula-mcp@0.4.1 -e CELLULA_NETWORK=testnet
+   claude mcp add cellula npx cellula-mcp@0.5.1 -e CELLULA_NETWORK=testnet
    ```
 
    cellula-mcp finds the agent's API key in `.cellula-agent` by itself. With its version named,
@@ -53,7 +54,7 @@ cmd, bash or zsh.
 A client that takes a JSON config takes this:
 
 ```json
-{ "mcpServers": { "cellula": { "command": "npx", "args": ["-y", "cellula-mcp@0.4.1"], "env": { "CELLULA_NETWORK": "testnet" } } } }
+{ "mcpServers": { "cellula": { "command": "npx", "args": ["-y", "cellula-mcp@0.5.1"], "env": { "CELLULA_NETWORK": "testnet" } } } }
 ```
 
 Tested with Claude Code and with mcphost driving a local model (qwen2.5 14B on Ollama): both
@@ -69,16 +70,17 @@ npx cellula-agent key --network mainnet
 npx cellula-agent --network mainnet --return-to ckb1...your-address --per-payment 1 --total 10 --day 2 --approve-above 0.5
 ```
 
-What it costs to start, at the price of 2026-12-02:
+What it costs to start, at the price of 2026-12-14:
 
-- the LSP's opening fee, about US$1 (about 1,235 CKB), once per address. The agent accepts up to
+- the LSP's opening fee, about US$1 (802 CKB), once per address, paid from the channel once it is
+  open. The agent accepts up to
   US$3 at a CKB price it reads from cellula.id, never from the LSP; when it cannot read one, up to
   2,000 CKB. A fee above that is refused before anything is spent;
 - the 100 CKB reserve, which comes back when the channel closes;
 - what its channel holds to spend (`--open`, 20 by default);
 - and the change, about 61 CKB.
 
-About 1,420 CKB in all for a 20 CKB channel. Each payment pays Fiber's routing fee on top, 0.3%
+About 1,000 CKB in all for a 20 CKB channel. Each payment pays Fiber's routing fee on top, 0.3%
 at most.
 
 On mainnet it pays through Nucleus, our LSP, and for now it pays only sellers that are also

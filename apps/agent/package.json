@@ -1,6 +1,6 @@
 {
   "name": "pay-with-fiber-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "An agent's own Fiber balance on CKB testnet or mainnet: pays invoices and sellers' HTTP 402 answers within caps the person sets, over a local HTTP API",
