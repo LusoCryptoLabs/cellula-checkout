@@ -65,7 +65,7 @@ AGENT_OPEN_CKB, AGENT_DIR, PORT.
 Its API is on http://127.0.0.1:8280 for cellula-mcp; your approvals page's link is in links.txt in --dir when it starts.
 
 On mainnet it pays through Nucleus, our LSP, and only sellers that are its tenants for now. Its first
-channel needs about 1,420 CKB: the opening fee of about US$1 (about 1,235 CKB), the 100 CKB reserve,
+channel needs about 1,000 CKB: the opening fee of about US$1 (about 800 CKB), the 100 CKB reserve,
 the 20 CKB channel and the change. Each payment pays a routing fee of 0.3% on top. Its key file is
 its balance: keep on it only what you would not miss. https://testnet.cellula.id/agent`
 
@@ -145,11 +145,11 @@ if (sub === 'key') {
   console.log(made.length ? `made ${made.join('\nmade ')}` : `the keys are there already: ${keyFile}, ${apiKeyFile}`)
   console.log(`\nthe agent's ${network} address: ${address}`)
   if (network === 'mainnet') {
-    console.log('fund it with about 1,420 CKB for its first channel of 20 CKB: the opening fee of about US$1 (about 1,235 CKB), paid once, the 100 CKB reserve, and the change')
+    console.log('fund it with about 1,000 CKB for its first channel of 20 CKB: the opening fee of about US$1 (about 800 CKB), paid once, the 100 CKB reserve, and the change')
     console.log('\nthen start it with your own mainnet address and your limits:')
     console.log('  npx cellula-agent --network mainnet --return-to ckb1... --per-payment 1 --total 10')
   } else {
-    console.log("fund it with testnet CKB (https://faucet.nervos.org): 700 for its first channel of 20 CKB, the LSP's opening fee if it asks one, and the change")
+    console.log("fund it with testnet CKB (https://faucet.nervos.org): 1,100 for its first channel of 20 CKB, with the LSP's opening fee (about US$1, at most US$3), paid once, and the change")
     console.log('\nthen start it with your own testnet address and your limits:')
     console.log('  npx cellula-agent --return-to ckt1... --per-payment 1 --total 10')
   }
@@ -311,7 +311,7 @@ for (;;) {
     break
   } catch (e) {
     log(`not open yet: ${e instanceof Error ? e.message : String(e)}`)
-    log(`it needs ${cfg.openCkb} CKB plus the ${RESERVE_CKB} CKB reserve at ${started.address}, and the LSP's opening fee if it asks one; trying again in a minute`)
+    log(`it needs ${cfg.openCkb} CKB plus the ${RESERVE_CKB} CKB reserve at ${started.address}, and the LSP's opening fee (at most US$3) the first time for this address; trying again in a minute`)
     await sleep(OPEN_AGAIN_MS)
   }
 }
