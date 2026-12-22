@@ -6,7 +6,8 @@
  *   <button data-fiber-invoice="fibt...">Pay with Fiber</button>
  *   <button data-fiber-name="maria.cell" data-fiber-amount="5"></button>
  *
- * A click opens the checkout in a small window, on the wallet's own host (wallet.testnet.cellula.id).
+ * A click opens the checkout in a small window, on the wallet's own host (wallet.testnet.cellula.id),
+ * which sends it on to app.testnet.cellula.id when it keeps no wallet: the answer comes from either.
  * The person pays there, from their own Fiber balance, and the button gets a `fiber-paid` event with
  * { payment_hash, preimage }, or `fiber-failed`. From script: payWithFiber({ invoice } or
  * { name, amount }) returns a promise. A button drawn after this script ran is not wired: call
@@ -201,6 +202,9 @@
     var key = onAndroid ? newKey() : ''
     var url = checkout + (key ? '/app/pay#' : '/pay#') + askOf(o || {}) + (key ? '&key=' + key : '')
     var from = new URL(checkout).origin
+    // The wallet's old host sends a checkout on to its new one when it keeps no wallet itself
+    // (wallet.testnet to app.testnet): the same window answers from there.
+    var moved = /^https:\/\/wallet\./.test(from) ? from.replace(/^https:\/\/wallet\./, 'https://app.') : null
     return new Promise(function (resolve, reject) {
       var settled = false
       var sent = false
@@ -255,7 +259,7 @@
       }
       function onMessage(e) {
         // From the checkout window this opened, and no other window of that site.
-        if (e.origin !== from || e.source !== w || !e.data || e.data.type !== 'fiber-pay') return
+        if ((e.origin !== from && e.origin !== moved) || e.source !== w || !e.data || e.data.type !== 'fiber-pay') return
         take(e.data)
       }
       window.addEventListener('message', onMessage)
